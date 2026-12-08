@@ -21,6 +21,12 @@ import {
   Package
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import {
+  getPaymentStatusMeta,
+  getSmmStatusMeta,
+  isSmmFailureStatus,
+} from '../../utils/orderStatusHelper';
+import { formatInstagramTarget } from '../../utils/infinitePayValidator';
 
 interface OrdersSectionProps {
   pedidos: Pedido[];
@@ -54,7 +60,7 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
   const { showToast } = useToast();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'pagos' | 'pendentes' | 'em_progresso' | 'concluidos' | 'erro_smm'
+    'all' | 'pagos' | 'pendentes' | 'falha_pix' | 'em_progresso' | 'concluidos' | 'erro_smm'
   >('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -73,12 +79,14 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
       matchesStatus = order.status_pagamento === 'Aprovado';
     } else if (statusFilter === 'pendentes') {
       matchesStatus = order.status_pagamento === 'Pendente';
+    } else if (statusFilter === 'falha_pix') {
+      matchesStatus = order.status_pagamento === 'Recusado';
     } else if (statusFilter === 'em_progresso') {
       matchesStatus = order.status_smm === 'Em progresso' || order.status_smm === 'Enviado';
     } else if (statusFilter === 'concluidos') {
       matchesStatus = order.status_smm === 'Concluído';
     } else if (statusFilter === 'erro_smm') {
-      matchesStatus = order.status_smm === 'Erro';
+      matchesStatus = isSmmFailureStatus(order.status_smm);
     }
 
     // 2. Search Term
@@ -97,11 +105,12 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
 
   const countPagos = pedidos.filter((p) => p.status_pagamento === 'Aprovado').length;
   const countPendentes = pedidos.filter((p) => p.status_pagamento === 'Pendente').length;
+  const countFalhaPix = pedidos.filter((p) => p.status_pagamento === 'Recusado').length;
   const countProgresso = pedidos.filter(
     (p) => p.status_smm === 'Em progresso' || p.status_smm === 'Enviado'
   ).length;
   const countConcluidos = pedidos.filter((p) => p.status_smm === 'Concluído').length;
-  const countErroSmm = pedidos.filter((p) => p.status_smm === 'Erro').length;
+  const countErroSmm = pedidos.filter((p) => isSmmFailureStatus(p.status_smm)).length;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -188,6 +197,21 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
             <span>Aguardando Pix ({countPendentes})</span>
           </button>
 
+          {countFalhaPix > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('falha_pix')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                statusFilter === 'falha_pix'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'bg-slate-900 text-rose-400 hover:text-rose-300 border border-slate-800'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-rose-400" />
+              <span>Falha Pix ({countFalhaPix})</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setStatusFilter('em_progresso')}
@@ -197,8 +221,8 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
                 : 'bg-slate-900 text-cyan-400/90 hover:text-cyan-300 border border-slate-800'
             }`}
           >
-            <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-            <span>Em Progresso ({countProgresso})</span>
+            <span className="w-2 h-2 rounded-full bg-cyan-400" />
+            <span>Em Andamento ({countProgresso})</span>
           </button>
 
           <button
@@ -224,7 +248,7 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
               }`}
             >
               <span className="w-2 h-2 rounded-full bg-rose-400" />
-              <span>Erro SMM ({countErroSmm})</span>
+              <span>Falha Fornecedor ({countErroSmm})</span>
             </button>
           )}
         </div>
@@ -265,11 +289,18 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
       ) : (
         <div className="space-y-3.5">
           {filteredOrders.map((order) => {
-            const cleanInstagram = order.cliente_instagram?.replace(/^@/, '') || '';
+            const instaTarget = formatInstagramTarget(order.cliente_instagram);
             const cleanPhoneDigits = order.cliente_whatsapp?.replace(/\D/g, '') || '';
             const waUrl = cleanPhoneDigits
-              ? `https://wa.me/55${cleanPhoneDigits.startsWith('55') ? cleanPhoneDigits.slice(2) : cleanPhoneDigits}?text=${encodeURIComponent(`Olá! Seu pedido #${order.id} no Social Boost foi recebido com sucesso.`)}`
+              ? `https://wa.me/55${cleanPhoneDigits.startsWith('55') ? cleanPhoneDigits.slice(2) : cleanPhoneDigits}?text=${encodeURIComponent(`Olá! Seu pedido #${order.id} no Social Networks foi recebido com sucesso.`)}`
               : null;
+
+            const paymentMeta = getPaymentStatusMeta(order.status_pagamento);
+            const smmMeta = getSmmStatusMeta(order.status_smm, order.mensagem_erro);
+            const isSmmFailed = isSmmFailureStatus(order.status_smm);
+            const needsManualDispatch =
+              order.status_pagamento === 'Aprovado' &&
+              (isSmmFailed || order.status_smm === 'Pendente');
 
             const isThisResending = isResendingSmmId === order.id;
             const isThisChecking = isCheckingSmmId === order.id;
@@ -310,79 +341,62 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
                   </div>
                 </div>
 
-                {/* 2. Badges de Alto Contraste (Pix & SMM) */}
-                <div className="flex items-center gap-2 flex-wrap">
-                  {/* Status Pagamento (Pix) */}
-                  <span
-                    className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full ${
-                      order.status_pagamento === 'Aprovado'
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                        : order.status_pagamento === 'Pendente'
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                    }`}
-                  >
+                {/* 2. Status Independentes: Pagamento (Pix) vs. Fornecedor (Up Mídias) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {/* Bloco 1: Status do Pagamento */}
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900/75 border border-slate-800/90">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                      Pagamento
+                    </span>
                     <span
-                      className={`w-2 h-2 rounded-full ${
-                        order.status_pagamento === 'Aprovado'
-                          ? 'bg-emerald-400'
-                          : order.status_pagamento === 'Pendente'
-                          ? 'bg-amber-400'
-                          : 'bg-rose-400'
-                      }`}
-                    />
-                    <span>
-                      {order.status_pagamento === 'Aprovado' && '🟢 Pix Aprovado'}
-                      {order.status_pagamento === 'Pendente' && '🟡 Aguardando Pix'}
-                      {order.status_pagamento === 'Recusado' && '🔴 Pix Recusado'}
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-lg ${paymentMeta.badgeClass}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${paymentMeta.dotClass}`} />
+                      <span>{paymentMeta.label}</span>
                     </span>
-                  </span>
+                  </div>
 
-                  {/* Status Up Mídias (SMM) */}
-                  <span
-                    className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full ${
-                      order.status_smm === 'Concluído'
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                        : order.status_smm === 'Em progresso'
-                        ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 animate-pulse'
-                        : order.status_smm === 'Erro'
-                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                        : 'bg-slate-800 text-slate-300 border border-slate-700'
-                    }`}
-                  >
-                    {order.status_smm === 'Concluído' && '🟢 Concluído'}
-                    {order.status_smm === 'Em progresso' && '🔵 Em Progresso'}
-                    {order.status_smm === 'Erro' && '🔴 Erro SMM'}
-                    {order.status_smm === 'Pendente' && '🟡 SMM Pendente'}
-                    {order.status_smm === 'Enviado' && '🚀 Enviado'}
-                    {order.status_smm === 'Parcial' && '🟠 Parcial'}
-                  </span>
-
-                  {/* Ordem no fornecedor Up Mídias */}
-                  {order.order_id_fornecedor && (
-                    <span className="text-[11px] font-mono text-purple-300 bg-purple-950/60 px-2.5 py-0.5 rounded-full border border-purple-800/40">
-                      Ordem Up Mídias #{order.order_id_fornecedor}
+                  {/* Bloco 2: Status do Fornecedor (Up Mídias) */}
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900/75 border border-slate-800/90 flex-wrap">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                      Up Mídias
                     </span>
-                  )}
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-lg ${smmMeta.badgeClass}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${smmMeta.dotClass}`} />
+                        <span>{smmMeta.label}</span>
+                      </span>
+                      {order.order_id_fornecedor && (
+                        <span className="text-[10px] font-mono font-semibold text-purple-300 bg-purple-950/60 px-2 py-0.5 rounded-md border border-purple-800/40">
+                          #{order.order_id_fornecedor}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
                 {/* 3. Dados do Cliente (1-Touch Instagram & WhatsApp) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-900/90 border border-slate-800/80">
                   {/* Instagram com link direto */}
-                  <div className="flex items-center justify-between p-2 rounded-lg bg-slate-800/50">
-                    <div className="flex items-center gap-2 text-xs">
+                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-800/50 min-w-0">
+                    <div className="flex items-center gap-2 text-xs min-w-0">
                       <Instagram className="w-4 h-4 text-pink-400 shrink-0" />
-                      <span className="font-semibold text-white truncate">
-                        @{cleanInstagram || 'cliente'}
+                      <span
+                        className="font-semibold text-white truncate"
+                        title={instaTarget.display || 'cliente'}
+                      >
+                        {instaTarget.display || '@cliente'}
                       </span>
                     </div>
 
-                    {cleanInstagram && (
+                    {instaTarget.link && (
                       <a
-                        href={`https://instagram.com/${cleanInstagram}`}
+                        href={instaTarget.link}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center gap-1 text-[11px] font-bold text-pink-400 hover:text-pink-300 px-2 py-1 rounded bg-pink-500/10 hover:bg-pink-500/20 transition-colors"
+                        className="flex items-center gap-1 text-[11px] font-bold text-pink-400 hover:text-pink-300 px-2 py-1 rounded bg-pink-500/10 hover:bg-pink-500/20 transition-colors shrink-0"
                       >
                         <span>Abrir Insta</span>
                         <ExternalLink className="w-3 h-3" />
@@ -429,18 +443,30 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
                   </span>
                 </div>
 
-                {/* Mensagem de Erro (se houver) */}
-                {order.mensagem_erro && (
-                  <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-800/50 text-rose-300 text-xs flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{order.mensagem_erro}</span>
+                {/* Mensagem de Erro do Fornecedor (legível, sem corte) */}
+                {(isSmmFailed || order.mensagem_erro) && (
+                  <div className="p-3 rounded-xl bg-rose-950/35 border border-rose-800/50 text-rose-200 text-xs flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-bold text-rose-300">
+                        Retorno Up Mídias{smmMeta.reason ? ` · ${smmMeta.reason}` : ''}:
+                      </p>
+                      <p className="text-[11px] text-rose-200/95 break-words leading-relaxed">
+                        {order.mensagem_erro || 'Ordem recusada ou cancelada pelo fornecedor.'}
+                      </p>
+                      {order.status_pagamento === 'Aprovado' && (
+                        <p className="text-[10px] text-emerald-300/90 pt-0.5 font-medium">
+                          Pix mantido como Aprovado — ajuste saldo/ID do serviço e clique em Reenviar.
+                        </p>
+                      )}
+                    </div>
                   </div>
                 )}
 
                 {/* 5. AÇÕES RÁPIDAS NO CARTÃO (Touch-friendly Buttons) */}
                 <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 flex-wrap">
-                    {/* 🔄 Consultar Status SMM */}
+                    {/* Consultar Status SMM */}
                     <button
                       type="button"
                       disabled={isThisChecking}
@@ -452,16 +478,20 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
                       <span>Status SMM</span>
                     </button>
 
-                    {/* 🚀 Reenviar */}
+                    {/* Reenviar para Up Mídias */}
                     <button
                       type="button"
                       disabled={isThisResending}
                       onClick={() => onResendSmm(order)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-indigo-300 hover:text-white bg-indigo-950/60 hover:bg-indigo-900/60 border border-indigo-800/60 transition-colors disabled:opacity-50 cursor-pointer"
-                      title="Disparo manual imediato para Up Mídias"
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer ${
+                        needsManualDispatch
+                          ? 'text-white bg-purple-600 hover:bg-purple-500 border border-purple-400/50 shadow-sm shadow-purple-950/50'
+                          : 'text-indigo-300 hover:text-white bg-indigo-950/60 hover:bg-indigo-900/60 border border-indigo-800/60 font-semibold'
+                      }`}
+                      title="Disparo manual imediato para Up Mídias (não altera status do Pix)"
                     >
-                      <Send className={`w-3.5 h-3.5 ${isThisResending ? 'animate-pulse' : ''}`} />
-                      <span>Reenviar</span>
+                      <Send className={`w-3.5 h-3.5 ${isThisResending ? 'animate-spin' : ''}`} />
+                      <span>{isThisResending ? 'Enviando...' : 'Reenviar'}</span>
                     </button>
 
                     {/* ⚡ [DEV] Aprovar Pix */}

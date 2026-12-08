@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Pedido, SupabaseConfig } from '../types';
+import { safeParseJsonResponse } from '../utils/safeFetchJson';
 
 export const SUPABASE_CONFIG_KEY = 'social_networks_supabase_config_v1';
 export const LOCAL_ORDERS_KEY = 'social_networks_pedidos_local_v1';
@@ -188,6 +189,11 @@ const INITIAL_DEMO_ORDERS: Pedido[] = [
 
 // Helper to sanitize an order object
 export function sanitizeOrder(p: any): Pedido {
+  const cleanedError =
+    typeof p?.mensagem_erro === 'string' && p.mensagem_erro.trim().length > 0
+      ? p.mensagem_erro.trim()
+      : undefined;
+
   return {
     id: String(p?.id || `INF-${Math.floor(100000 + Math.random() * 900000)}`),
     chave_pedido: String(p?.chave_pedido || `KEY-${p?.id || 'PEDIDO'}-AUTO`),
@@ -198,6 +204,9 @@ export function sanitizeOrder(p: any): Pedido {
     pacote_categoria: p?.pacote_categoria || 'seguidores',
     quantidade: Math.max(0, Number(p?.quantidade) || 0),
     valor: Math.max(0, Number(p?.valor) || 0),
+    service_id: p?.service_id !== undefined && p?.service_id !== null && String(p.service_id).trim() !== ''
+      ? String(p.service_id).trim()
+      : undefined,
     status_pagamento: (p?.status_pagamento === 'Aprovado' || p?.status_pagamento === 'Recusado') ? p.status_pagamento : 'Pendente',
     status_smm: ['Pendente', 'Enviado', 'Em progresso', 'Concluído', 'Cancelado', 'Parcial', 'Erro'].includes(p?.status_smm) ? p.status_smm : 'Pendente',
     order_id_fornecedor: p?.order_id_fornecedor,
@@ -205,9 +214,12 @@ export function sanitizeOrder(p: any): Pedido {
     smm_start_count: p?.smm_start_count !== undefined ? p.smm_start_count : undefined,
     smm_remains: p?.smm_remains !== undefined ? p.smm_remains : undefined,
     smm_last_checked: p?.smm_last_checked ? String(p.smm_last_checked) : undefined,
-    mensagem_erro: p?.mensagem_erro,
+    mensagem_erro: cleanedError,
     smm_response_log: p?.smm_response_log,
     pix_end_to_end_id: p?.pix_end_to_end_id,
+    checkout_id: p?.checkout_id ? String(p.checkout_id) : undefined,
+    transaction_id: p?.transaction_id ? String(p.transaction_id) : undefined,
+    checkout_url: p?.checkout_url ? String(p.checkout_url) : undefined,
     data_hora: String(p?.data_hora || new Date().toLocaleString('pt-BR')),
   };
 }
@@ -258,16 +270,14 @@ export async function fetchPedidos(): Promise<Pedido[]> {
     }
   }
 
-  // Fallback to Express backend server
+  // Fallback to Express backend server (guarded with safe JSON parse for Vercel)
   try {
     const res = await fetch('/api/pedidos');
-    if (res.ok) {
-      const json = await res.json();
-      if (json.pedidos && Array.isArray(json.pedidos) && json.pedidos.length > 0) {
-        const sanitized = (json.pedidos as any[]).map(sanitizeOrder);
-        setLocalOrders(sanitized);
-        return sanitized;
-      }
+    const parsed = await safeParseJsonResponse(res);
+    if (parsed.ok && parsed.data?.pedidos && Array.isArray(parsed.data.pedidos) && parsed.data.pedidos.length > 0) {
+      const sanitized = (parsed.data.pedidos as any[]).map(sanitizeOrder);
+      setLocalOrders(sanitized);
+      return sanitized;
     }
   } catch {
     // ignore
@@ -313,24 +323,34 @@ export async function savePedido(pedido: Pedido): Promise<Pedido> {
   return pedido;
 }
 
-// Update existing order (status, logs, etc.)
-export async function updatePedido(id: string, updates: Partial<Pedido>): Promise<Pedido | null> {
+// Update existing order (status, logs, etc.) with optional fallback upsert
+export async function updatePedido(
+  id: string,
+  updates: Partial<Pedido>,
+  fallbackOrder?: Pedido
+): Promise<Pedido | null> {
   const current = getLocalOrders();
   const index = current.findIndex((p) => p.id === id);
-  if (index === -1) return null;
 
-  const merged: Pedido = { ...current[index], ...updates };
-  current[index] = merged;
-  setLocalOrders([...current]);
+  let merged: Pedido;
+  if (index === -1) {
+    if (!fallbackOrder) return null;
+    merged = sanitizeOrder({ ...fallbackOrder, ...updates, id });
+    setLocalOrders([merged, ...current]);
+  } else {
+    merged = sanitizeOrder({ ...current[index], ...updates });
+    current[index] = merged;
+    setLocalOrders([...current]);
+  }
 
   try {
-    await fetch(`/api/pedidos/${id}`, {
+    await fetch(`/api/pedidos/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updates),
     });
   } catch {
-    // ignore
+    // ignore (expected on static/serverless hosting without stateful /api/pedidos)
   }
 
   const client = getSupabaseClient();

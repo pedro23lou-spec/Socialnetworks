@@ -16,6 +16,8 @@ import {
   saveSupabaseConfig,
   SUPABASE_SQL_SCHEMA
 } from '../services/supabaseService';
+import { safeParseJsonResponse } from '../utils/safeFetchJson';
+import { formatInstagramTarget } from '../utils/infinitePayValidator';
 
 import { AdminSidebar, AdminTab } from './admin/AdminSidebar';
 import { AdminMobileNav } from './admin/AdminMobileNav';
@@ -147,55 +149,103 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // ==========================================
   // ORDER ACTIONS: RE-SEND, STATUS, SIMULATE
   // ==========================================
-  // 1. Re-send order to SMM provider
+  // 1. Re-send order to SMM provider (never alters status_pagamento)
   const handleResendSmm = async (pedido: Pedido) => {
+    const targetPkg = packages.find((p) => p.id === pedido.pacote_id);
+    const pkgServiceId =
+      pedido.service_id ||
+      targetPkg?.serviceId ||
+      (pedido.pacote_categoria === 'seguidores' ? '101' : '102');
+
+    const formattedTarget = formatInstagramTarget(pedido.cliente_instagram);
+    if (!formattedTarget.link) {
+      showToast(`Pedido #${pedido.id} sem @usuario ou link válido para envio.`, 'error');
+      return;
+    }
+
     setIsResendingSmmId(pedido.id);
-    showToast(`Enviando pedido ${pedido.id} para Up Mídias...`, 'info');
+    showToast(`Enviando pedido #${pedido.id} para Up Mídias (Serviço #${pkgServiceId})...`, 'info');
 
     try {
-      const targetPkg = packages.find((p) => p.id === pedido.pacote_id);
-      const pkgServiceId = pedido.service_id || targetPkg?.serviceId || (pedido.pacote_categoria === 'seguidores' ? '101' : '102');
-
-      const cleanUser = pedido.cliente_instagram?.replace(/^@/, '') || 'cliente';
-      const targetLink = pedido.pacote_categoria === 'seguidores'
-        ? `https://instagram.com/${cleanUser}`
-        : `https://instagram.com/p/preview-${cleanUser}`;
-
       const res = await sendOrderToSmm({
         apiUrl: smmConfig.apiUrl,
         apiKey: smmConfig.apiKey,
         service: pkgServiceId,
-        link: targetLink,
+        link: formattedTarget.link,
         quantity: pedido.quantidade,
       });
 
       if (res.success && res.orderId) {
-        await updatePedido(pedido.id, {
-          status_smm: 'Enviado',
-          order_id_fornecedor: res.orderId,
-          mensagem_erro: undefined,
-          smm_response_log: JSON.stringify(res.raw),
-        });
-        showToast(`Pedido ${pedido.id} reenviado com sucesso! Ordem SMM #${res.orderId}`, 'success');
-        await reloadPedidos();
-        if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
-          setSelectedOrderForModal({
-            ...selectedOrderForModal,
+        const updated = await updatePedido(
+          pedido.id,
+          {
+            service_id: pkgServiceId,
             status_smm: 'Enviado',
             order_id_fornecedor: res.orderId,
-          });
+            smm_order_status: 'In progress',
+            mensagem_erro: '',
+            smm_response_log: JSON.stringify(res.raw),
+          },
+          pedido
+        );
+        showToast(
+          `Pedido #${pedido.id} enviado para Up Mídias! Ordem #${res.orderId}`,
+          'success'
+        );
+        if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
+          setSelectedOrderForModal(
+            updated || {
+              ...selectedOrderForModal,
+              service_id: pkgServiceId,
+              status_smm: 'Enviado',
+              order_id_fornecedor: res.orderId,
+              smm_order_status: 'In progress',
+              mensagem_erro: undefined,
+              smm_response_log: JSON.stringify(res.raw),
+            }
+          );
         }
+        await reloadPedidos();
       } else {
-        await updatePedido(pedido.id, {
-          status_smm: 'Erro',
-          mensagem_erro: res.error || 'Erro retornado pela Up Mídias',
-          smm_response_log: JSON.stringify(res.raw),
-        });
-        showToast(`Falha ao reenviar: ${res.error || 'Erro SMM'}`, 'error');
+        const errorDetail = res.error || 'Erro retornado pela Up Mídias';
+        const updated = await updatePedido(
+          pedido.id,
+          {
+            service_id: pkgServiceId,
+            status_smm: 'Erro',
+            mensagem_erro: errorDetail,
+            smm_response_log: res.raw ? JSON.stringify(res.raw) : undefined,
+          },
+          pedido
+        );
+        const financialNote =
+          pedido.status_pagamento === 'Aprovado' ? ' (Pix mantido como Aprovado)' : '';
+        showToast(`Falha na Up Mídias: ${errorDetail}${financialNote}`, 'error');
+        if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
+          setSelectedOrderForModal(
+            updated || {
+              ...selectedOrderForModal,
+              service_id: pkgServiceId,
+              status_smm: 'Erro',
+              mensagem_erro: errorDetail,
+              smm_response_log: res.raw ? JSON.stringify(res.raw) : selectedOrderForModal.smm_response_log,
+            }
+          );
+        }
         await reloadPedidos();
       }
     } catch (err: any) {
-      showToast(`Erro ao reenviar: ${err.message}`, 'error');
+      const errorDetail = err?.message || 'Erro inesperado ao comunicar com Up Mídias';
+      await updatePedido(
+        pedido.id,
+        {
+          status_smm: 'Erro',
+          mensagem_erro: errorDetail,
+        },
+        pedido
+      );
+      showToast(`Erro ao reenviar: ${errorDetail}`, 'error');
+      await reloadPedidos();
     } finally {
       setIsResendingSmmId(null);
     }
@@ -257,10 +307,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // 4. DEV simulation: Approve Pix payment instantly for test orders
+  // 4. DEV simulation: Approve Pix payment independently from Up Mídias status
   const handleSimulatePixPaid = async (pedido: Pedido) => {
     setIsSimulatingPaidId(pedido.id);
-    showToast(`[DEV] Simulando aprovação de pagamento Pix para #${pedido.id}...`, 'info');
+    showToast(`[DEV] Aprovando pagamento Pix para #${pedido.id}...`, 'info');
+
+    const targetPkg = packages.find((p) => p.id === pedido.pacote_id);
+    const pkgServiceId =
+      pedido.service_id ||
+      targetPkg?.serviceId ||
+      (pedido.pacote_categoria === 'seguidores' ? '101' : '102');
+    const pixEndToEndId =
+      pedido.pix_end_to_end_id ||
+      `E3265812020261108${Math.floor(10000000 + Math.random() * 90000000)}`;
 
     try {
       const res = await fetch('/api/infinitepay/verify-pix', {
@@ -268,25 +327,87 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: pedido.id,
-          pixEndToEndId: pedido.pix_end_to_end_id || `E3265812020261108${Math.floor(10000000 + Math.random() * 90000000)}`,
+          pixEndToEndId,
+          serviceId: pkgServiceId,
+          dispatchSmm: Boolean(smmConfig.enabled),
+          smmConfig: {
+            apiUrl: smmConfig.apiUrl,
+            apiKey: smmConfig.apiKey,
+            enabled: Boolean(smmConfig.enabled),
+          },
+          order: {
+            ...pedido,
+            service_id: pkgServiceId,
+          },
         }),
       });
 
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast(`[DEV] Pedido #${pedido.id} aprovado com sucesso!`, 'success');
-        if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
-          setSelectedOrderForModal({
+      const parsed = await safeParseJsonResponse(res);
+      if (!parsed.ok || !parsed.data?.success) {
+        showToast(
+          `Erro ao aprovar #${pedido.id}: ${parsed.data?.error || parsed.errorMessage}`,
+          'error'
+        );
+        return;
+      }
+
+      const data = parsed.data;
+      const nextSmmStatus: Pedido['status_smm'] =
+        data.status_smm === 'Enviado' ||
+        data.status_smm === 'Em progresso' ||
+        data.status_smm === 'Concluído' ||
+        data.status_smm === 'Cancelado' ||
+        data.status_smm === 'Parcial' ||
+        data.status_smm === 'Erro'
+          ? data.status_smm
+          : pedido.status_smm || 'Pendente';
+
+      const updates: Partial<Pedido> = {
+        service_id: pkgServiceId,
+        status_pagamento: 'Aprovado',
+        pix_end_to_end_id: data.pix_end_to_end_id || pixEndToEndId,
+        status_smm: nextSmmStatus,
+        order_id_fornecedor: data.order_id_fornecedor ?? pedido.order_id_fornecedor,
+        mensagem_erro:
+          nextSmmStatus === 'Enviado' ? '' : (data.mensagem_erro ?? pedido.mensagem_erro ?? ''),
+        smm_response_log: data.smm_response_log ?? pedido.smm_response_log,
+      };
+
+      const persisted = await updatePedido(pedido.id, updates, pedido);
+
+      if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
+        setSelectedOrderForModal(
+          persisted || {
             ...selectedOrderForModal,
-            status_pagamento: 'Aprovado',
-          });
-        }
-        await reloadPedidos();
+            ...updates,
+            mensagem_erro: updates.mensagem_erro || undefined,
+          }
+        );
+      }
+
+      await reloadPedidos();
+
+      if (nextSmmStatus === 'Enviado') {
+        showToast(
+          `Pix Aprovado (#${pedido.id})! Ordem #${updates.order_id_fornecedor} enviada para Up Mídias.`,
+          'success'
+        );
+      } else if (nextSmmStatus === 'Erro') {
+        showToast(
+          `Pix Aprovado (#${pedido.id})! Porém a Up Mídias falhou: ${data.mensagem_erro || 'verifique o motivo no pedido'}.`,
+          'error'
+        );
       } else {
-        showToast(`Erro ao aprovar: ${data.error || 'Falha'}`, 'error');
+        showToast(
+          `Pix Aprovado (#${pedido.id})! Status do fornecedor: SMM Pendente.`,
+          'success'
+        );
       }
     } catch (err: any) {
-      showToast(`Erro ao aprovar: ${err.message}`, 'error');
+      showToast(
+        `Erro de rede ao aprovar #${pedido.id}: ${err?.message || 'falha inesperada'}`,
+        'error'
+      );
     } finally {
       setIsSimulatingPaidId(null);
     }

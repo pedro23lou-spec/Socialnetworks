@@ -402,39 +402,131 @@ app.post('/api/smm/balance', async (req: Request, res: Response) => {
 });
 
 // Create Order in SMM Provider
-app.post('/api/smm/order', async (req: Request, res: Response) => {
-  const { apiUrl, apiKey, service, link, quantity } = req.body;
+const DEFAULT_UPMIDIAS_API_URL = 'https://upmidiass.net/api/v2';
 
-  if (!apiUrl || !apiKey || !service || !link || !quantity) {
+function sanitizeUpstreamSnippet(raw: string, maxLen = 160): string {
+  const cleaned = String(raw || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length <= maxLen ? cleaned : `${cleaned.slice(0, maxLen).trim()}…`;
+}
+
+function isBlockedPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().trim();
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === 'ip6-localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.includes(':') ||
+    host.startsWith('[')
+  ) {
+    return true;
+  }
+
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+  }
+  return false;
+}
+
+function validatePublicHttpsUrl(raw: unknown, fallback?: string): string | null {
+  const candidate = String(raw || '').trim() || (fallback || '');
+  if (!candidate || candidate.length > 300) return null;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (isBlockedPrivateHost(parsed.hostname)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+app.post('/api/smm/order', async (req: Request, res: Response) => {
+  const rawApiUrl = req.body?.apiUrl || process.env.UPMIDIAS_API_URL || DEFAULT_UPMIDIAS_API_URL;
+  const apiKey = String(req.body?.apiKey || process.env.UPMIDIAS_API_KEY || '').trim().slice(0, 256);
+  const service = String(req.body?.service || '').trim().slice(0, 32);
+  const link = String(req.body?.link || '').trim().slice(0, 500);
+  const quantity = Number(req.body?.quantity || 0);
+
+  if (!apiKey) {
     return res.status(400).json({
       success: false,
-      error: 'Parâmetros incompletos para envio ao SMM (service, link, quantity).',
+      error: 'Chave API Up Mídias não configurada. Adicione a chave em Configurações.',
     });
   }
+
+  const safeApiUrl = validatePublicHttpsUrl(rawApiUrl);
+  if (!safeApiUrl) {
+    return res.status(400).json({
+      success: false,
+      error: 'URL da API Up Mídias inválida. Informe um endereço HTTPS público válido.',
+    });
+  }
+
+  if (!service || !link || !Number.isFinite(quantity) || quantity <= 0 || quantity > 10_000_000) {
+    return res.status(400).json({
+      success: false,
+      error: 'Parâmetros incompletos ou inválidos para envio ao SMM (service, link, quantity).',
+    });
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
 
   try {
     const formData = new URLSearchParams();
     formData.append('key', apiKey);
     formData.append('action', 'add');
-    formData.append('service', String(service));
-    formData.append('link', String(link));
-    formData.append('quantity', String(quantity));
+    formData.append('service', service);
+    formData.append('link', link);
+    formData.append('quantity', String(Math.round(quantity)));
 
-    const smmResponse = await fetch(apiUrl, {
+    const smmResponse = await fetch(safeApiUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         'User-Agent': 'SocialNetworksSMMClient/1.0',
       },
       body: formData.toString(),
+      signal: controller.signal,
     });
 
-    const data = await smmResponse.json();
+    const rawText = await smmResponse.text();
+    let data: any = null;
+    try {
+      data = rawText.trim() ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
 
-    if (data.error) {
+    if (!data) {
+      const snippet = sanitizeUpstreamSnippet(rawText, 140) || smmResponse.statusText || 'resposta vazia';
+      return res.status(502).json({
+        success: false,
+        error: `Up Mídias retornou resposta não-JSON (HTTP ${smmResponse.status}): "${snippet}"`,
+        raw: { httpStatus: smmResponse.status, snippet },
+      });
+    }
+
+    if (!smmResponse.ok || data.error || !data.order) {
       return res.status(400).json({
         success: false,
-        error: data.error,
+        error: String(data.error || data.message || `Pedido recusado pela Up Mídias (HTTP ${smmResponse.status}).`).slice(0, 400),
         raw: data,
       });
     }
@@ -445,10 +537,15 @@ app.post('/api/smm/order', async (req: Request, res: Response) => {
       raw: data,
     });
   } catch (err: any) {
-    return res.status(500).json({
+    const isTimeout = err?.name === 'AbortError';
+    return res.status(502).json({
       success: false,
-      error: `Erro ao disparar pedido SMM: ${err.message}`,
+      error: isTimeout
+        ? 'Tempo limite excedido ao comunicar com a Up Mídias (timeout 12s).'
+        : `Erro ao disparar pedido SMM: ${String(err?.message || 'falha de rede').slice(0, 200)}`,
     });
+  } finally {
+    clearTimeout(timeout);
   }
 });
 
@@ -1378,45 +1475,155 @@ app.get('/api/infinitepay/status/:orderId', async (req: Request, res: Response) 
 });
 
 // Admin [DEV] Simulation or Webhook manual Pix confirmation
-app.post('/api/infinitepay/verify-pix', (req: Request, res: Response) => {
-  const { orderId, pixEndToEndId } = req.body;
-  const orderIndex = cachedOrders.findIndex((p) => p.id === orderId || p.chave_pedido === orderId);
-  if (orderIndex === -1) {
-    return res.status(404).json({ success: false, paid: false, error: 'Pedido não encontrado.' });
+// Approves payment independently from Up Mídias dispatch and always returns valid JSON.
+app.post('/api/infinitepay/verify-pix', async (req: Request, res: Response) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const orderId = String(body.orderId || body.order_id || '').trim().slice(0, 80);
+
+  if (!orderId) {
+    return res.status(400).json({
+      success: false,
+      paid: false,
+      error: 'ID do pedido (orderId) é obrigatório para aprovar o Pix.',
+    });
   }
 
-  cachedOrders[orderIndex].status_pagamento = 'Aprovado';
-  if (pixEndToEndId) {
-    cachedOrders[orderIndex].pix_end_to_end_id = pixEndToEndId;
+  const pixEndToEndId =
+    String(body.pixEndToEndId || '').trim().slice(0, 128) ||
+    `E32658120${Date.now()}${Math.floor(1000 + Math.random() * 9000)}`;
+
+  let orderIndex = cachedOrders.findIndex((p) => p.id === orderId || p.chave_pedido === orderId);
+
+  // If the order only existed in client localStorage (e.g. demo or after server restart),
+  // hydrate it safely from the validated request snapshot instead of returning 404.
+  if (orderIndex === -1 && body.order && typeof body.order === 'object') {
+    const snap = body.order;
+    const hydrated = {
+      id: orderId,
+      chave_pedido: String(snap.chave_pedido || `KEY-${orderId}-AUTO`).slice(0, 128),
+      cliente_whatsapp: String(snap.cliente_whatsapp || 'Não informado').slice(0, 40),
+      cliente_instagram: String(snap.cliente_instagram || '@cliente').slice(0, 500),
+      pacote_id: String(snap.pacote_id || 'pkg-default').slice(0, 64),
+      pacote_nome: String(snap.pacote_nome || 'Pacote de Engajamento').slice(0, 200),
+      pacote_categoria: ['seguidores', 'curtidas', 'views'].includes(snap.pacote_categoria)
+        ? snap.pacote_categoria
+        : 'seguidores',
+      quantidade: Math.max(0, Number(snap.quantidade) || 0),
+      valor: Math.max(0, Number(snap.valor) || 0),
+      service_id: snap.service_id ? String(snap.service_id).slice(0, 32) : undefined,
+      status_pagamento: 'Pendente' as const,
+      status_smm: (['Pendente', 'Enviado', 'Em progresso', 'Concluído', 'Cancelado', 'Parcial', 'Erro'].includes(snap.status_smm)
+        ? snap.status_smm
+        : 'Pendente') as any,
+      order_id_fornecedor: snap.order_id_fornecedor,
+      data_hora: String(snap.data_hora || new Date().toLocaleString('pt-BR')).slice(0, 64),
+    };
+    cachedOrders.unshift(hydrated);
+    orderIndex = 0;
   }
+
+  if (orderIndex === -1) {
+    return res.status(404).json({
+      success: false,
+      paid: false,
+      error: `Pedido #${orderId} não encontrado no servidor.`,
+    });
+  }
+
+  const order = cachedOrders[orderIndex];
+
+  // Hydrate missing service_id from snapshot if provided
+  if (!order.service_id && body.order?.service_id) {
+    order.service_id = String(body.order.service_id).slice(0, 32);
+  }
+  if (!order.service_id && body.serviceId) {
+    order.service_id = String(body.serviceId).slice(0, 32);
+  }
+
+  // Step 1: Persist payment approval FIRST — strictly independent of supplier success
+  order.status_pagamento = 'Aprovado';
+  order.pix_end_to_end_id = pixEndToEndId;
   saveOrdersToFile();
+
+  // Step 2: Optionally dispatch order to Up Mídias without ever reverting status_pagamento
+  const smmConfig = body.smmConfig && typeof body.smmConfig === 'object' ? body.smmConfig : {};
+  const shouldDispatchSmm = body.dispatchSmm !== false && smmConfig.enabled !== false;
+  const alreadySent =
+    order.status_smm === 'Enviado' ||
+    order.status_smm === 'Em progresso' ||
+    order.status_smm === 'Concluído';
+
+  if (shouldDispatchSmm && !alreadySent) {
+    await dispatchUpMidiasOrder(order, smmConfig.apiKey, smmConfig.apiUrl);
+    // Guarantee payment remains approved even if Up Mídias fails
+    order.status_pagamento = 'Aprovado';
+    saveOrdersToFile();
+  }
+
+  const message =
+    order.status_smm === 'Enviado'
+      ? `Pix aprovado e ordem #${order.order_id_fornecedor} enviada para Up Mídias!`
+      : order.status_smm === 'Erro'
+      ? `Pix aprovado! Porém houve falha no envio para Up Mídias: ${order.mensagem_erro || 'erro do fornecedor'}`
+      : 'Pix aprovado com sucesso no servidor!';
 
   return res.json({
     success: true,
     paid: true,
+    payment_approved: true,
     status: 'PAID',
     status_pagamento: 'Aprovado',
-    message: 'Pix aprovado com sucesso no servidor!',
-    order: cachedOrders[orderIndex],
+    status_smm: order.status_smm,
+    pix_end_to_end_id: order.pix_end_to_end_id,
+    order_id_fornecedor: order.order_id_fornecedor,
+    mensagem_erro: order.mensagem_erro,
+    smm_response_log: order.smm_response_log,
+    message,
+    order,
   });
 });
 
-// Função auxiliar para disparar ordem na Up Mídias
-async function dispatchUpMidiasOrder(order: any, customApiKey?: string) {
-  const service = String(order.service_id || order.serviceId || '101');
-  const formattedTarget = formatInstagramTarget(order.cliente_instagram || 'cliente');
-  const targetLink = formattedTarget.link || 'https://instagram.com/cliente';
-  const quantity = String(order.quantidade || 100);
-  const apiKey = String(customApiKey || process.env.UPMIDIAS_API_KEY || '').trim();
+// Função auxiliar para disparar ordem na Up Mídias (sempre mantém status_pagamento intacto)
+async function dispatchUpMidiasOrder(order: any, customApiKey?: string, customApiUrl?: string) {
+  const service = String(order.service_id || order.serviceId || '').trim();
+  const formattedTarget = formatInstagramTarget(order.cliente_instagram || '');
+  const targetLink = formattedTarget.link;
+  const quantity = Math.round(Number(order.quantidade || 0));
+  const apiKey = String(customApiKey || process.env.UPMIDIAS_API_KEY || '').trim().slice(0, 256);
+  const safeApiUrl = validatePublicHttpsUrl(
+    customApiUrl || process.env.UPMIDIAS_API_URL || DEFAULT_UPMIDIAS_API_URL
+  );
 
   if (!apiKey) {
     console.warn(`[Up Mídias API] Chave API não configurada para o pedido #${order.id}.`);
-    order.status_smm = 'Pendente';
-    order.mensagem_erro = 'Chave API Up Mídias não configurada.';
+    order.status_smm = 'Erro';
+    order.mensagem_erro =
+      'Chave API da Up Mídias não configurada. Adicione a chave em Configurações e clique em Reenviar.';
+    order.smm_response_log = JSON.stringify({ error: 'missing_api_key' });
     return;
   }
 
-  console.log(`[Up Mídias API] Disparando ordem: Pedido #${order.id}, Service #${service}, Link: ${targetLink}, Quantidade: ${quantity}`);
+  if (!safeApiUrl) {
+    order.status_smm = 'Erro';
+    order.mensagem_erro = 'URL da API Up Mídias inválida. Informe um endereço HTTPS público válido.';
+    order.smm_response_log = JSON.stringify({ error: 'invalid_api_url' });
+    return;
+  }
+
+  if (!service || !targetLink || !Number.isFinite(quantity) || quantity <= 0) {
+    order.status_smm = 'Erro';
+    order.mensagem_erro =
+      'Dados do pedido incompletos para envio (ID do serviço SMM, @usuario/link ou quantidade).';
+    order.smm_response_log = JSON.stringify({ error: 'incomplete_order_payload', service, quantity });
+    return;
+  }
+
+  console.log(
+    `[Up Mídias API] Disparando ordem: Pedido #${order.id}, Service #${service}, Quantidade: ${quantity}`
+  );
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
 
   try {
     const formData = new URLSearchParams();
@@ -1424,36 +1631,56 @@ async function dispatchUpMidiasOrder(order: any, customApiKey?: string) {
     formData.append('action', 'add');
     formData.append('service', service);
     formData.append('link', targetLink);
-    formData.append('quantity', quantity);
+    formData.append('quantity', String(quantity));
 
-    const smmRes = await fetch('https://upmidiass.net/api/v2', {
+    const smmRes = await fetch(safeApiUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         'User-Agent': 'SocialNetworksUpMidias/1.0',
       },
       body: formData.toString(),
+      signal: controller.signal,
     });
 
-    const smmData = await smmRes.json();
-    console.log('[Up Mídias API] Resposta recebida da Up Mídias:', smmData);
+    const rawText = await smmRes.text();
+    let smmData: any = null;
+    try {
+      smmData = rawText.trim() ? JSON.parse(rawText) : null;
+    } catch {
+      smmData = null;
+    }
 
-    if (smmData && smmData.order) {
+    if (smmRes.ok && smmData && smmData.order) {
       order.status_smm = 'Enviado';
       order.order_id_fornecedor = smmData.order;
       order.smm_order_status = 'In progress';
+      order.mensagem_erro = undefined;
       order.smm_response_log = JSON.stringify(smmData);
       console.log(`[Up Mídias API] Sucesso! Ordem #${smmData.order} vinculada ao pedido #${order.id}`);
-    } else {
+    } else if (smmData && (smmData.error || smmData.message)) {
       order.status_smm = 'Erro';
-      order.mensagem_erro = smmData?.error || 'Erro retornado pela Up Mídias';
+      order.mensagem_erro = String(smmData.error || smmData.message).slice(0, 400);
       order.smm_response_log = JSON.stringify(smmData);
+      console.warn(`[Up Mídias API] Recusado para pedido #${order.id}: ${order.mensagem_erro}`);
+    } else {
+      const snippet = sanitizeUpstreamSnippet(rawText, 140) || smmRes.statusText || 'resposta vazia';
+      order.status_smm = 'Erro';
+      order.mensagem_erro = `Up Mídias retornou resposta inesperada (HTTP ${smmRes.status}): "${snippet}"`;
+      order.smm_response_log = JSON.stringify({ httpStatus: smmRes.status, snippet });
+      console.warn(`[Up Mídias API] Resposta não-JSON (HTTP ${smmRes.status}) para pedido #${order.id}`);
     }
   } catch (err: any) {
-    console.error('[Up Mídias API] Falha de comunicação com Up Mídias:', err.message);
+    const isTimeout = err?.name === 'AbortError';
+    const msg = isTimeout
+      ? 'Tempo limite excedido ao comunicar com a Up Mídias (timeout 12s).'
+      : `Falha de comunicação com Up Mídias: ${String(err?.message || 'erro de rede').slice(0, 200)}`;
+    console.error(`[Up Mídias API] Erro pedido #${order.id}: ${msg}`);
     order.status_smm = 'Erro';
-    order.mensagem_erro = err.message;
-    order.smm_response_log = JSON.stringify({ error: err.message });
+    order.mensagem_erro = msg;
+    order.smm_response_log = JSON.stringify({ error: msg });
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -1461,86 +1688,142 @@ async function dispatchUpMidiasOrder(order: any, customApiKey?: string) {
 app.all(
   ['/api/webhook/infinitepay', '/api/webhook/infinitepay/callback', '/api/infinitepay/webhook'],
   async (req: Request, res: Response) => {
-  const payload = req.method === 'GET' ? req.query : req.body || {};
-  console.log('[Webhook InfinitePay] Evento recebido para pedido:', payload.order_nsu || payload.order_id || payload.external_id || 'desconhecido');
+    const configuredSecret = String(process.env.INFINITEPAY_WEBHOOK_SECRET || '').trim();
+    if (configuredSecret) {
+      const supplied = String(
+        req.headers['x-webhook-secret'] ||
+          req.headers['x-infinitepay-secret'] ||
+          req.headers['authorization']?.toString().replace(/^Bearer\s+/i, '') ||
+          ''
+      ).trim();
 
-  const orderId =
-    payload.order_nsu ||
-    payload.order_id ||
-    payload.orderId ||
-    payload.external_id ||
-    payload.metadata?.order_id ||
-    payload.data?.order_nsu ||
-    payload.data?.metadata?.order_id ||
-    payload.data?.order_id ||
-    payload.data?.external_id ||
-    payload.invoice_slug ||
-    payload.slug ||
-    payload.id ||
-    payload.data?.id ||
-    req.query.order_nsu ||
-    req.query.order_id;
+      const suppliedBuf = Buffer.from(supplied, 'utf8');
+      const expectedBuf = Buffer.from(configuredSecret, 'utf8');
+      if (
+        suppliedBuf.length !== expectedBuf.length ||
+        !crypto.timingSafeEqual(suppliedBuf, expectedBuf)
+      ) {
+        return res.status(401).json({
+          success: false,
+          error: 'Assinatura do webhook inválida ou ausente.',
+        });
+      }
+    }
 
-  const rawStatus = String(
-    payload.status ||
-    payload.event ||
-    payload.data?.status ||
-    payload.type ||
-    req.query.status ||
-    ''
-  ).toLowerCase();
-
-  let orderIndex = -1;
-  if (orderId) {
-    orderIndex = cachedOrders.findIndex(
-      (p) => p.id === orderId || p.chave_pedido === orderId || p.checkout_id === orderId
+    const payload = req.method === 'GET' ? req.query : req.body || {};
+    console.log(
+      '[Webhook InfinitePay] Evento recebido para pedido:',
+      payload.order_nsu || payload.order_id || payload.external_id || 'desconhecido'
     );
-  }
-  if (orderIndex === -1 && (payload.transaction_id || payload.checkout_id)) {
-    const tid = payload.transaction_id || payload.checkout_id;
-    orderIndex = cachedOrders.findIndex((p) => p.transaction_id === tid || p.checkout_id === tid);
-  }
 
-  if (orderIndex === -1) {
-    console.warn(`[Webhook InfinitePay] Pedido correspondente não encontrado para ID: ${orderId}`);
-    return res.status(200).json({ success: true, message: 'Evento recebido, aguardando pedido.' });
-  }
+    const orderId =
+      payload.order_nsu ||
+      payload.order_id ||
+      payload.orderId ||
+      payload.external_id ||
+      payload.metadata?.order_id ||
+      payload.data?.order_nsu ||
+      payload.data?.metadata?.order_id ||
+      payload.data?.order_id ||
+      payload.data?.external_id ||
+      payload.invoice_slug ||
+      payload.slug ||
+      payload.id ||
+      payload.data?.id ||
+      req.query.order_nsu ||
+      req.query.order_id;
 
-  const currentOrder = cachedOrders[orderIndex];
+    const rawStatus = String(
+      payload.status ||
+        payload.event ||
+        payload.data?.status ||
+        payload.type ||
+        req.query.status ||
+        ''
+    ).toLowerCase();
 
-  // Identificação de pagamento confirmado (status: "paid" ou status: "approved")
-  const isApproved =
-    rawStatus === 'approved' ||
-    rawStatus === 'paid' ||
-    rawStatus === 'pix.received' ||
-    rawStatus === 'completed' ||
-    rawStatus.includes('paid') ||
-    rawStatus.includes('approved') ||
-    payload.paid === true ||
-    payload.event === 'pix.received' ||
-    payload.event === 'payment.paid' ||
-    payload.type === 'transaction.approved' ||
-    payload.data?.status === 'paid';
+    let orderIndex = -1;
+    if (orderId) {
+      orderIndex = cachedOrders.findIndex(
+        (p) => p.id === orderId || p.chave_pedido === orderId || p.checkout_id === orderId
+      );
+    }
+    if (orderIndex === -1 && (payload.transaction_id || payload.checkout_id)) {
+      const tid = payload.transaction_id || payload.checkout_id;
+      orderIndex = cachedOrders.findIndex((p) => p.transaction_id === tid || p.checkout_id === tid);
+    }
 
-  if (isApproved) {
-    console.log(`[Webhook InfinitePay] Pagamento APROVADO para pedido #${currentOrder.id}!`);
-    currentOrder.status_pagamento = 'Aprovado';
+    if (orderIndex === -1) {
+      console.warn(`[Webhook InfinitePay] Pedido correspondente não encontrado para ID: ${orderId}`);
+      return res.status(200).json({ success: true, message: 'Evento recebido, aguardando pedido.' });
+    }
 
-    // Disparar IMEDIATAMENTE a requisição (POST) para a API da Up Mídias (https://upmidiass.net/api/v2)
-    await dispatchUpMidiasOrder(currentOrder, (payload as any).smmConfig?.apiKey);
+    const currentOrder = cachedOrders[orderIndex];
+
+    const isApproved =
+      rawStatus === 'approved' ||
+      rawStatus === 'paid' ||
+      rawStatus === 'pix.received' ||
+      rawStatus === 'completed' ||
+      rawStatus.includes('paid') ||
+      rawStatus.includes('approved') ||
+      payload.paid === true ||
+      payload.event === 'pix.received' ||
+      payload.event === 'payment.paid' ||
+      payload.type === 'transaction.approved' ||
+      payload.data?.status === 'paid';
+
+    const isFailed =
+      rawStatus === 'canceled' ||
+      rawStatus === 'cancelled' ||
+      rawStatus === 'refused' ||
+      rawStatus === 'failed' ||
+      rawStatus === 'expired';
+
+    if (isApproved) {
+      console.log(`[Webhook InfinitePay] Pagamento APROVADO para pedido #${currentOrder.id}!`);
+      // Salva aprovação financeira ANTES do disparo ao fornecedor SMM
+      currentOrder.status_pagamento = 'Aprovado';
+      saveOrdersToFile();
+
+      await dispatchUpMidiasOrder(
+        currentOrder,
+        (payload as any).smmConfig?.apiKey,
+        (payload as any).smmConfig?.apiUrl
+      );
+      currentOrder.status_pagamento = 'Aprovado';
+      saveOrdersToFile();
+
+      return res.json({
+        success: true,
+        payment_approved: true,
+        status_pagamento: 'Aprovado',
+        status_smm: currentOrder.status_smm,
+        message:
+          currentOrder.status_smm === 'Enviado'
+            ? 'Pagamento aprovado e ordem enviada para Up Mídias!'
+            : 'Pagamento aprovado! Verifique o status do fornecedor Up Mídias.',
+        pedido: currentOrder,
+        order_id_fornecedor: currentOrder.order_id_fornecedor,
+        mensagem_erro: currentOrder.mensagem_erro,
+      });
+    }
+
+    if (isFailed && currentOrder.status_pagamento !== 'Aprovado') {
+      currentOrder.status_pagamento = 'Recusado';
+      saveOrdersToFile();
+      return res.json({
+        success: true,
+        status_pagamento: 'Recusado',
+        message: 'Pagamento marcado como Falha / Cancelado.',
+        pedido: currentOrder,
+      });
+    }
 
     saveOrdersToFile();
-    return res.json({
-      success: true,
-      message: 'Pagamento aprovado e ordem Up Mídias processada!',
-      pedido: currentOrder,
-      order_id_fornecedor: currentOrder.order_id_fornecedor,
-    });
+    return res.json({ success: true, message: 'Evento registrado.', status: rawStatus });
   }
-
-  saveOrdersToFile();
-  return res.json({ success: true, message: 'Evento registrado.', status: rawStatus });
-});
+);
 
 // Endpoint administrativo / teste para simular aprovação e disparo de Up Mídias
 app.post('/api/pedidos/:id/aprovar', async (req: Request, res: Response) => {
@@ -1552,13 +1835,30 @@ app.post('/api/pedidos/:id/aprovar', async (req: Request, res: Response) => {
 
   const order = cachedOrders[orderIndex];
   order.status_pagamento = 'Aprovado';
-  await dispatchUpMidiasOrder(order, req.body?.apiKey);
+  saveOrdersToFile();
+
+  await dispatchUpMidiasOrder(order, req.body?.apiKey, req.body?.apiUrl);
+  order.status_pagamento = 'Aprovado';
   saveOrdersToFile();
 
   return res.json({
     success: true,
-    message: 'Pedido aprovado manualmente e disparado para Up Mídias!',
+    payment_approved: true,
+    status_pagamento: 'Aprovado',
+    status_smm: order.status_smm,
+    message:
+      order.status_smm === 'Enviado'
+        ? 'Pedido aprovado e disparado para Up Mídias!'
+        : `Pix aprovado! Falha ao disparar na Up Mídias: ${order.mensagem_erro || 'verifique detalhes'}`,
     pedido: order,
+  });
+});
+
+// JSON 404 fallback for any unknown /api/* endpoint (prevents HTML 404 responses)
+app.all('/api/*', (req: Request, res: Response) => {
+  return res.status(404).json({
+    success: false,
+    error: `Rota de API não encontrada: ${req.method} ${req.path}`,
   });
 });
 

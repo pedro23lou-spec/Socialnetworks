@@ -1,4 +1,5 @@
 import { SmmConfig } from '../types';
+import { safeParseJsonResponse } from '../utils/safeFetchJson';
 
 export const SMM_CONFIG_KEY = 'social_networks_smm_config_v1';
 
@@ -34,7 +35,10 @@ export function saveSmmConfig(config: SmmConfig): void {
 }
 
 // Test SMM connection & fetch balance via server proxy
-export async function testSmmConnection(apiUrl: string, apiKey: string): Promise<{ success: boolean; balance?: string; currency?: string; error?: string }> {
+export async function testSmmConnection(
+  apiUrl: string,
+  apiKey: string
+): Promise<{ success: boolean; balance?: string; currency?: string; error?: string }> {
   try {
     const res = await fetch('/api/smm/balance', {
       method: 'POST',
@@ -42,23 +46,26 @@ export async function testSmmConnection(apiUrl: string, apiKey: string): Promise
       body: JSON.stringify({ apiUrl, apiKey }),
     });
 
-    const data = await res.json();
-    if (!res.ok || !data.success) {
+    const parsed = await safeParseJsonResponse(res);
+    if (!parsed.ok || !parsed.data?.success) {
       return {
         success: false,
-        error: data.error || 'Não foi possível autenticar com o provedor SMM.',
+        error:
+          parsed.data?.error ||
+          parsed.errorMessage ||
+          'Não foi possível autenticar com o provedor SMM.',
       };
     }
 
     return {
       success: true,
-      balance: data.balance,
-      currency: data.currency || 'BRL',
+      balance: parsed.data.balance,
+      currency: parsed.data.currency || 'BRL',
     };
   } catch (err: any) {
     return {
       success: false,
-      error: `Erro de conexão: ${err.message || 'Falha de rede'}`,
+      error: `Erro de conexão: ${err?.message || 'Falha de rede'}`,
     };
   }
 }
@@ -78,24 +85,29 @@ export async function sendOrderToSmm(params: {
       body: JSON.stringify(params),
     });
 
-    const data = await res.json();
-    if (!res.ok || !data.success) {
+    const parsed = await safeParseJsonResponse(res);
+    if (!parsed.ok || !parsed.data?.success) {
       return {
         success: false,
-        error: data.error || 'Erro ao registrar pedido no provedor SMM.',
-        raw: data,
+        error:
+          parsed.data?.error ||
+          parsed.errorMessage ||
+          'Erro ao registrar pedido no provedor SMM.',
+        raw: parsed.isJson
+          ? parsed.data
+          : { httpStatus: parsed.status, snippet: parsed.snippet },
       };
     }
 
     return {
       success: true,
-      orderId: data.order,
-      raw: data,
+      orderId: parsed.data.order,
+      raw: parsed.data,
     };
   } catch (err: any) {
     return {
       success: false,
-      error: `Falha na requisição SMM: ${err.message}`,
+      error: `Falha na requisição SMM: ${err?.message || 'erro de rede'}`,
     };
   }
 }
@@ -122,26 +134,29 @@ export async function checkSmmOrderStatus(params: {
       body: JSON.stringify(params),
     });
 
-    const data = await res.json();
-    if (!res.ok || !data.success) {
+    const parsed = await safeParseJsonResponse(res);
+    if (!parsed.ok || !parsed.data?.success) {
       return {
         success: false,
-        error: data.error || 'Não foi possível consultar o status da ordem no SMM.',
+        error:
+          parsed.data?.error ||
+          parsed.errorMessage ||
+          'Não foi possível consultar o status da ordem no SMM.',
       };
     }
 
     return {
       success: true,
-      status_smm: data.status_smm,
-      raw_status: data.raw_status,
-      start_count: data.start_count,
-      remains: data.remains,
-      order: data.order,
+      status_smm: parsed.data.status_smm,
+      raw_status: parsed.data.raw_status,
+      start_count: parsed.data.start_count,
+      remains: parsed.data.remains,
+      order: parsed.data.order,
     };
   } catch (err: any) {
     return {
       success: false,
-      error: `Erro ao consultar status no fornecedor: ${err.message}`,
+      error: `Erro ao consultar status no fornecedor: ${err?.message || 'erro de rede'}`,
     };
   }
 }
@@ -163,23 +178,26 @@ export async function syncAllSmmOrders(params: {
       body: JSON.stringify(params),
     });
 
-    const data = await res.json();
-    if (!res.ok || !data.success) {
+    const parsed = await safeParseJsonResponse(res);
+    if (!parsed.ok || !parsed.data?.success) {
       return {
         success: false,
-        error: data.error || 'Erro ao sincronizar ordens com o fornecedor SMM.',
+        error:
+          parsed.data?.error ||
+          parsed.errorMessage ||
+          'Erro ao sincronizar ordens com o fornecedor SMM.',
       };
     }
 
     return {
       success: true,
-      totalUpdated: data.totalUpdated,
-      pedidos: data.pedidos,
+      totalUpdated: parsed.data.totalUpdated,
+      pedidos: parsed.data.pedidos,
     };
   } catch (err: any) {
     return {
       success: false,
-      error: `Erro de sincronização SMM: ${err.message}`,
+      error: `Erro de sincronização SMM: ${err?.message || 'erro de rede'}`,
     };
   }
 }

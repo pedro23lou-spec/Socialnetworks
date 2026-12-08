@@ -19,6 +19,12 @@ import {
   Sliders
 } from 'lucide-react';
 import { AdminTab } from './AdminSidebar';
+import {
+  getPaymentStatusMeta,
+  getSmmStatusMeta,
+  isSmmFailureStatus,
+} from '../../utils/orderStatusHelper';
+import { formatInstagramTarget } from '../../utils/infinitePayValidator';
 
 interface DashboardSectionProps {
   pedidos: Pedido[];
@@ -52,7 +58,7 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
   const pedidosEmAndamento = pedidos.filter(
     (p) => p.status_smm === 'Em progresso' || p.status_smm === 'Enviado'
   ).length;
-  const pedidosAguardandoPix = pedidos.filter((p) => p.status_pagamento === 'Pendente').length;
+  const pedidosFalhaSmm = pedidos.filter((p) => isSmmFailureStatus(p.status_smm)).length;
 
   // 3. KPI: Pacotes Ativos
   const activePackages = packages.filter((p) => p.active);
@@ -164,7 +170,13 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
           <div className="mt-2 text-xs text-slate-400 flex items-center gap-1.5 flex-wrap">
             <span className="text-emerald-400 font-semibold">{pedidosConcluidos} concluídos</span>
             <span>·</span>
-            <span className="text-cyan-400 font-semibold">{pedidosEmAndamento} no fornecedor</span>
+            <span className="text-cyan-400 font-semibold">{pedidosEmAndamento} em andamento</span>
+            {pedidosFalhaSmm > 0 && (
+              <>
+                <span>·</span>
+                <span className="text-rose-400 font-semibold">{pedidosFalhaSmm} falha SMM</span>
+              </>
+            )}
           </div>
         </div>
 
@@ -287,22 +299,24 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
         ) : (
           <div className="space-y-2.5">
             {recentOrders.map((order) => {
-              const cleanInsta = order.cliente_instagram?.replace(/^@/, '') || '';
+              const instaTarget = formatInstagramTarget(order.cliente_instagram);
+              const paymentMeta = getPaymentStatusMeta(order.status_pagamento);
+              const smmMeta = getSmmStatusMeta(order.status_smm, order.mensagem_erro);
               return (
                 <div
                   key={order.id}
                   className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800/90 hover:border-slate-700 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   {/* Left: Customer & Package */}
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-xs font-bold text-white">
                         #{order.id}
                       </span>
                       <span className="text-slate-600">·</span>
-                      <span className="flex items-center gap-1 text-xs font-semibold text-pink-300">
-                        <Instagram className="w-3.5 h-3.5 text-pink-400" />
-                        <span>@{cleanInsta}</span>
+                      <span className="flex items-center gap-1 text-xs font-semibold text-pink-300 max-w-[200px] truncate">
+                        <Instagram className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                        <span className="truncate">{instaTarget.display || '@cliente'}</span>
                       </span>
                       <span className="text-slate-600">·</span>
                       <span className="text-xs text-slate-300 font-medium">
@@ -320,40 +334,22 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
                     </div>
                   </div>
 
-                  {/* Right: Badges & View Details Button */}
-                  <div className="flex items-center gap-2.5 self-end sm:self-auto shrink-0">
+                  {/* Right: Independent Badges & View Details Button */}
+                  <div className="flex items-center gap-2 flex-wrap justify-end self-end sm:self-auto shrink-0">
                     {/* Status Pagamento Badge */}
                     <span
-                      className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${
-                        order.status_pagamento === 'Aprovado'
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                          : order.status_pagamento === 'Pendente'
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                          : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg ${paymentMeta.badgeClass}`}
                     >
-                      {order.status_pagamento === 'Aprovado' && '🟢 Pix Aprovado'}
-                      {order.status_pagamento === 'Pendente' && '🟡 Aguardando Pix'}
-                      {order.status_pagamento === 'Recusado' && '🔴 Pix Recusado'}
+                      <span className={`w-1.5 h-1.5 rounded-full ${paymentMeta.dotClass}`} />
+                      <span>{paymentMeta.label}</span>
                     </span>
 
                     {/* SMM Status Badge */}
                     <span
-                      className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                        order.status_smm === 'Concluído'
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : order.status_smm === 'Em progresso'
-                          ? 'bg-cyan-500/20 text-cyan-300 animate-pulse'
-                          : order.status_smm === 'Erro'
-                          ? 'bg-rose-500/20 text-rose-300'
-                          : 'bg-slate-800 text-slate-400'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg ${smmMeta.badgeClass}`}
                     >
-                      {order.status_smm === 'Concluído' && 'Concluído'}
-                      {order.status_smm === 'Em progresso' && 'Em Progresso'}
-                      {order.status_smm === 'Erro' && 'Erro SMM'}
-                      {order.status_smm === 'Pendente' && 'SMM Pendente'}
-                      {order.status_smm === 'Enviado' && 'Enviado'}
+                      <span className={`w-1.5 h-1.5 rounded-full ${smmMeta.dotClass}`} />
+                      <span>{smmMeta.shortLabel}</span>
                     </span>
 
                     {/* View Details Shortcut */}
