@@ -94,7 +94,7 @@ export const PackageShowcase: React.FC<PackageShowcaseProps> = ({
           <div
             role="tablist"
             aria-label="Filtrar pacotes por categoria"
-            className="flex items-center gap-1 p-1 rounded-xl bg-[#0E1322] border border-slate-800/90 overflow-x-auto no-scrollbar max-w-full self-start lg:self-auto"
+            className="flex items-center gap-1 p-1 rounded-xl bg-[#0D1221] border border-slate-700/80 w-full sm:w-auto"
           >
             {filterTabs.map((tab) => {
               const isActive = selectedCategory === tab.id;
@@ -105,17 +105,17 @@ export const PackageShowcase: React.FC<PackageShowcaseProps> = ({
                   role="tab"
                   aria-selected={isActive}
                   onClick={() => onSelectCategory(tab.id)}
-                  className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors duration-150 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
+                  className={`flex-auto sm:flex-initial min-h-[40px] px-2 sm:px-4 py-2 rounded-lg text-[11px] min-[360px]:text-xs sm:text-sm transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-300 ${
                     isActive
-                      ? 'bg-purple-600 text-white shadow-sm shadow-purple-950/50'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                      ? 'bg-purple-600 text-white font-bold shadow-md shadow-purple-900/60 ring-1 ring-purple-400/60'
+                      : 'text-slate-400 font-medium hover:text-white hover:bg-slate-800/70'
                   }`}
                 >
-                  {tab.icon}
+                  {tab.icon && <span className="hidden sm:inline-flex">{tab.icon}</span>}
                   <span>{tab.label}</span>
                   <span
-                    className={`text-[11px] font-mono tabular-nums ${
-                      isActive ? 'text-purple-200' : 'text-slate-500'
+                    className={`hidden sm:inline text-[11px] font-mono tabular-nums ${
+                      isActive ? 'text-purple-100' : 'text-slate-500'
                     }`}
                   >
                     {tab.count}

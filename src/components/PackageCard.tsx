@@ -7,37 +7,74 @@ interface PackageCardProps {
   onBuy: (packageItem: PackageItem) => void;
 }
 
+function buildPackageDifferential(pkg: PackageItem): string {
+  const rawName = (pkg.name || '').trim();
+
+  // Remove leading quantity (e.g. "500", "1.000", "25,000") and repeated category word
+  const stripped = rawName
+    .replace(/^\s*\d[\d.,]*\s*/i, '')
+    .replace(/^(seguidores?|curtidas?|views?|visualiza[çc][õo]es?)\b/i, '')
+    .replace(/^(em|para|de|no|na)\s+/i, '')
+    .trim();
+
+  const key = stripped.toLowerCase();
+
+  if (pkg.category === 'seguidores') {
+    if (key.includes('brasileir')) return 'Perfis Brasileiros · Reposição 30 dias';
+    if (key.includes('vip')) return 'Qualidade VIP · Reposição 30 dias';
+    if (key.includes('premium')) return 'Perfis ativos · Reposição 30 dias';
+    if (key.includes('turbo')) return 'Entrega gradual · Reposição 30 dias';
+    if (stripped) return `${stripped} · Reposição 30 dias`;
+    return pkg.features?.[0] || 'Sem senha · Reposição 30 dias';
+  }
+
+  if (pkg.category === 'curtidas') {
+    if (key.includes('rea')) return 'Perfis reais · Fotos ou Reels';
+    if (key.includes('vip')) return 'Qualidade VIP · Reposição 30 dias';
+    if (key.includes('bomb')) return 'Entrega acelerada · Reposição 30 dias';
+    if (stripped) return `${stripped} · Fotos ou Reels`;
+    return pkg.features?.[0] || 'Perfis reais · Sem senha';
+  }
+
+  if (pkg.category === 'views') {
+    if (key.includes('reel')) return 'Reels e Vídeos · Alta retenção';
+    if (key.includes('vira')) return 'Alta retenção · Impulso viral';
+    if (key.includes('turbo')) return 'Alta retenção · Visualização completa';
+    if (stripped) return `${stripped} · Alta retenção`;
+    return pkg.features?.[0] || 'Reels e Vídeos · Sem senha';
+  }
+
+  return stripped || pkg.features?.[0] || 'Entrega automática · Sem senha';
+}
+
 export const PackageCard: React.FC<PackageCardProps> = ({ packageItem, onBuy }) => {
   const getCategoryMeta = () => {
     switch (packageItem.category) {
       case 'seguidores':
         return {
           label: 'Seguidores',
-          unit: 'seguidores',
           textColor: 'text-purple-400',
         };
       case 'curtidas':
         return {
           label: 'Curtidas',
-          unit: 'curtidas',
           textColor: 'text-pink-400',
         };
       case 'views':
         return {
           label: 'Views',
-          unit: 'views',
           textColor: 'text-cyan-400',
         };
       default:
         return {
           label: 'Engajamento',
-          unit: 'unid.',
           textColor: 'text-purple-400',
         };
     }
   };
 
   const cat = getCategoryMeta();
+  const differential = buildPackageDifferential(packageItem);
   const isBestSeller = packageItem.highlightTag?.toLowerCase().includes('mais vendido');
   const hasDiscount = Boolean(
     packageItem.originalPrice && packageItem.originalPrice > packageItem.price
@@ -57,15 +94,21 @@ export const PackageCard: React.FC<PackageCardProps> = ({ packageItem, onBuy }) 
           : 'bg-[#0F1424] border-slate-800/90 hover:border-purple-500/50'
       }`}
     >
-      {/* Top Info: quiet metadata, quantity, name, short delivery window */}
+      {/* Top Info: single prominent quantity+category heading, highlight tag, differential & delivery time */}
       <div>
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className={`font-semibold whitespace-nowrap ${cat.textColor}`}>
-            {cat.label}
-          </span>
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <h2 className="flex items-baseline gap-1.5 text-white group-hover:text-purple-100 transition-colors leading-none shrink-0">
+            <span className="text-2xl sm:text-[26px] font-extrabold tracking-tight font-mono tabular-nums">
+              {packageItem.quantity.toLocaleString('pt-BR')}
+            </span>
+            <span className={`text-sm font-bold ${cat.textColor}`}>
+              {cat.label}
+            </span>
+          </h2>
+
           {packageItem.highlightTag && (
             <span
-              className={`text-[11px] font-semibold truncate ${
+              className={`text-[11px] font-semibold truncate pt-0.5 text-right ${
                 isBestSeller ? 'text-purple-300' : 'text-slate-400'
               }`}
             >
@@ -74,18 +117,11 @@ export const PackageCard: React.FC<PackageCardProps> = ({ packageItem, onBuy }) 
           )}
         </div>
 
-        <div className="mt-2.5 flex items-baseline gap-1.5">
-          <span className="text-2xl sm:text-[26px] font-extrabold text-white tracking-tight font-mono tabular-nums leading-none">
-            {packageItem.quantity.toLocaleString('pt-BR')}
-          </span>
-          <span className="text-xs font-medium text-slate-400">{cat.unit}</span>
-        </div>
+        <p className="mt-2 text-xs font-medium text-slate-300 leading-snug truncate">
+          {differential}
+        </p>
 
-        <h2 className="mt-1.5 text-sm font-semibold text-slate-200 group-hover:text-white transition-colors leading-snug truncate">
-          {packageItem.name}
-        </h2>
-
-        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-400">
+        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-400">
           <Clock className="w-3.5 h-3.5 text-purple-400 shrink-0" />
           <span className="truncate">Início em {packageItem.deliveryTime}</span>
         </div>
