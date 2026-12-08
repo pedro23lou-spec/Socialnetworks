@@ -1,0 +1,802 @@
+import React, { useState, useEffect } from 'react';
+import { InfinitePayConfig, SmmConfig, SupabaseConfig } from '../../types';
+import {
+  Settings,
+  Zap,
+  CreditCard,
+  Database,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
+  RefreshCw,
+  CheckCircle,
+  AlertCircle,
+  QrCode,
+  ShieldCheck,
+  Server,
+  FileText,
+  Save,
+  Sliders,
+  DollarSign,
+  TrendingUp,
+  Sparkles
+} from 'lucide-react';
+import { useToast } from '../Toast';
+import { testSmmConnection } from '../../services/smmService';
+import { autoDetectPixType, buildBacenPixPayload, DetectedPixType } from '../../utils/pixValidator';
+import QRCode from 'qrcode';
+
+interface SettingsSectionProps {
+  smmConfig: SmmConfig;
+  onSaveSmmConfig: (config: SmmConfig) => void;
+  infinitePayConfig: InfinitePayConfig;
+  onSaveInfinitePayConfig: (config: InfinitePayConfig) => void;
+  supabaseConfig: SupabaseConfig;
+  onSaveSupabaseConfig: (config: SupabaseConfig) => void;
+  supabaseSqlSchema: string;
+  initialSubTab?: 'smm' | 'pix' | 'supabase';
+}
+
+export const SettingsSection: React.FC<SettingsSectionProps> = ({
+  smmConfig,
+  onSaveSmmConfig,
+  infinitePayConfig,
+  onSaveInfinitePayConfig,
+  supabaseConfig,
+  onSaveSupabaseConfig,
+  supabaseSqlSchema,
+  initialSubTab = 'smm',
+}) => {
+  const { showToast } = useToast();
+
+  // Active Sub-Tab: 'smm' | 'pix' | 'supabase'
+  const [subTab, setSubTab] = useState<'smm' | 'pix' | 'supabase'>(initialSubTab);
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
+
+  // ==========================================
+  // 1. SMM CONFIG LOCAL STATE
+  // ==========================================
+  const [smmUrl, setSmmUrl] = useState(smmConfig.apiUrl || 'https://upmidias.com/api/v2');
+  const [smmKey, setSmmKey] = useState(smmConfig.apiKey || '');
+  const [smmEnabled, setSmmEnabled] = useState(smmConfig.enabled !== false);
+  const [showSmmKey, setShowSmmKey] = useState(false);
+  const [isTestingSmm, setIsTestingSmm] = useState(false);
+  const [smmTestStatus, setSmmTestStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [smmTestMessage, setSmmTestMessage] = useState('');
+  const [smmBalanceDisplay, setSmmBalanceDisplay] = useState(smmConfig.balance || '148.50');
+  const [smmCurrencyDisplay, setSmmCurrencyDisplay] = useState(smmConfig.currency || 'BRL');
+
+  const handleTestSmmConnection = async () => {
+    if (!smmUrl.trim() || !smmKey.trim()) {
+      showToast('Preencha a URL da API v2 e a Chave API para testar.', 'error');
+      return;
+    }
+
+    setIsTestingSmm(true);
+    setSmmTestStatus('idle');
+    setSmmTestMessage('');
+
+    try {
+      const res = await testSmmConnection(smmUrl.trim(), smmKey.trim());
+      if (res.success) {
+        setSmmTestStatus('success');
+        setSmmTestMessage(`Conexão realizada com sucesso! Saldo retornado: ${res.currency || 'BRL'} ${res.balance || '0.00'}`);
+        if (res.balance) setSmmBalanceDisplay(res.balance);
+        if (res.currency) setSmmCurrencyDisplay(res.currency);
+        showToast('Up Mídias conectado com sucesso!', 'success');
+      } else {
+        setSmmTestStatus('error');
+        setSmmTestMessage(res.error || 'Falha ao autenticar com Up Mídias.');
+        showToast('Erro ao conectar com Up Mídias.', 'error');
+      }
+    } catch (err: any) {
+      setSmmTestStatus('error');
+      setSmmTestMessage(err.message || 'Erro de conexão.');
+      showToast('Erro de conexão com Up Mídias.', 'error');
+    } finally {
+      setIsTestingSmm(false);
+    }
+  };
+
+  const handleSaveSmm = (e: React.FormEvent) => {
+    e.preventDefault();
+    const updated: SmmConfig = {
+      ...smmConfig,
+      apiUrl: smmUrl.trim(),
+      apiKey: smmKey.trim(),
+      enabled: smmEnabled,
+      balance: smmBalanceDisplay,
+      currency: smmCurrencyDisplay,
+      lastTestedAt: Date.now(),
+    };
+    onSaveSmmConfig(updated);
+    showToast('Configurações da Up Mídias salvas com sucesso!', 'success');
+  };
+
+  // ==========================================
+  // 2. INFINITEPAY PIX LOCAL STATE
+  // ==========================================
+  const [merchantName, setMerchantName] = useState(infinitePayConfig.merchantName || 'Social Networks');
+  const [handle, setHandle] = useState(infinitePayConfig.handle || 'socialnetworks');
+  const [pixKey, setPixKey] = useState(infinitePayConfig.pixKey || '45.123.456/0001-90');
+  const [pixApiKey, setPixApiKey] = useState(infinitePayConfig.apiKey || '');
+  const [webhookSecret, setWebhookSecret] = useState(infinitePayConfig.webhookSecret || '');
+  const [autoVerify, setAutoVerify] = useState(infinitePayConfig.autoVerifyEnabled !== false);
+  const [autoVerifySec, setAutoVerifySec] = useState(infinitePayConfig.autoVerifySeconds || 12);
+  const [showPixApiKey, setShowPixApiKey] = useState(false);
+  const [showWebhookSecret, setShowWebhookSecret] = useState(false);
+  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
+
+  // Bacen auto-detect & QR Code Preview state
+  const [detectedType, setDetectedType] = useState<DetectedPixType>('cnpj');
+  const [isPixKeyValid, setIsPixKeyValid] = useState(true);
+  const [pixTypeLabel, setPixTypeLabel] = useState('CNPJ');
+  const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
+  const [pixPayloadString, setPixPayloadString] = useState<string>('');
+
+  // Auto-detect Pix type and update QR code on changes
+  useEffect(() => {
+    const detection = autoDetectPixType(pixKey);
+    setDetectedType(detection.type);
+    setIsPixKeyValid(detection.isValid);
+    setPixTypeLabel(detection.label);
+
+    // Generate Bacen EMV Pix String
+    try {
+      const payload = buildBacenPixPayload({
+        pixKey: pixKey.trim(),
+        merchantName: merchantName || 'SOCIAL NETWORKS',
+        amount: 19.90,
+      });
+      setPixPayloadString(payload);
+
+      QRCode.toDataURL(payload, {
+        width: 180,
+        margin: 1,
+        color: {
+          dark: '#000000',
+          light: '#ffffff',
+        },
+      })
+        .then((url) => setQrCodeDataUrl(url))
+        .catch(() => setQrCodeDataUrl(''));
+    } catch {
+      setQrCodeDataUrl('');
+    }
+  }, [pixKey, merchantName]);
+
+  const webhookUrl = typeof window !== 'undefined'
+    ? `${window.location.origin}/api/infinitepay/webhook`
+    : 'https://seusite.com/api/infinitepay/webhook';
+
+  const handleCopyWebhookUrl = () => {
+    navigator.clipboard.writeText(webhookUrl);
+    setCopiedWebhookUrl(true);
+    setTimeout(() => setCopiedWebhookUrl(false), 2000);
+    showToast('URL do Webhook copiada!', 'info');
+  };
+
+  const handleSaveInfinitePay = (e: React.FormEvent) => {
+    e.preventDefault();
+    const updated: InfinitePayConfig = {
+      ...infinitePayConfig,
+      merchantName: merchantName.trim(),
+      handle: handle.trim().replace(/[$@]/g, ''),
+      pixKey: pixKey.trim(),
+      pixKeyType: (detectedType === 'unknown' ? 'cnpj' : detectedType) as any,
+      apiKey: pixApiKey.trim(),
+      webhookSecret: webhookSecret.trim(),
+      autoVerifyEnabled: autoVerify,
+      autoVerifySeconds: Number(autoVerifySec) || 12,
+      enabled: true,
+    };
+    onSaveInfinitePayConfig(updated);
+    showToast('Configurações Pix da InfinitePay salvas!', 'success');
+  };
+
+  // ==========================================
+  // 3. SUPABASE LOCAL STATE
+  // ==========================================
+  const [supabaseUrl, setSupabaseUrl] = useState(supabaseConfig.supabaseUrl || '');
+  const [supabaseAnonKey, setSupabaseAnonKey] = useState(supabaseConfig.supabaseAnonKey || '');
+  const [supabaseEnabled, setSupabaseEnabled] = useState(supabaseConfig.enabled || false);
+  const [showSupabaseKey, setShowSupabaseKey] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
+
+  const handleCopySql = () => {
+    navigator.clipboard.writeText(supabaseSqlSchema);
+    setCopiedSql(true);
+    setTimeout(() => setCopiedSql(false), 2000);
+    showToast('Script SQL copiado com sucesso!', 'info');
+  };
+
+  const handleSaveSupabase = (e: React.FormEvent) => {
+    e.preventDefault();
+    const updated: SupabaseConfig = {
+      supabaseUrl: supabaseUrl.trim(),
+      supabaseAnonKey: supabaseAnonKey.trim(),
+      enabled: supabaseEnabled,
+    };
+    onSaveSupabaseConfig(updated);
+    showToast('Credenciais do Supabase salvas!', 'success');
+  };
+
+  return (
+    <div className="space-y-6 animate-in fade-in duration-200">
+      {/* Top Header */}
+      <div className="p-5 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 shadow-sm">
+        <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
+          <Settings className="w-6 h-6 text-purple-400" />
+          <span>Configurações & Chaves de Integração</span>
+        </h1>
+        <p className="text-xs text-slate-400 mt-0.5">
+          Gerencie a integração com a Up Mídias (SMM), o Gateway Pix InfinitePay e o banco de dados.
+        </p>
+      </div>
+
+      {/* =========================================================================
+          SUB-NAVEGAÇÃO EM 3 BLOCOS BEM DIVIDIDOS
+          ========================================================================= */}
+      <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 overflow-x-auto no-scrollbar">
+        {/* Bloco 1: Up Mídias */}
+        <button
+          type="button"
+          onClick={() => setSubTab('smm')}
+          className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+            subTab === 'smm'
+              ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+          }`}
+        >
+          <Zap className="w-4 h-4 text-purple-300" />
+          <span>API Up Mídias (SMM)</span>
+        </button>
+
+        {/* Bloco 2: InfinitePay */}
+        <button
+          type="button"
+          onClick={() => setSubTab('pix')}
+          className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+            subTab === 'pix'
+              ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+          }`}
+        >
+          <CreditCard className="w-4 h-4 text-emerald-300" />
+          <span>Gateway InfinitePay (Pix)</span>
+        </button>
+
+        {/* Bloco 3: Supabase */}
+        <button
+          type="button"
+          onClick={() => setSubTab('supabase')}
+          className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+            subTab === 'supabase'
+              ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+          }`}
+        >
+          <Database className="w-4 h-4 text-cyan-300" />
+          <span>Banco Supabase (Opcional)</span>
+        </button>
+      </div>
+
+      {/* =========================================================================
+          BLOCO 1: API UP MÍDIAS (SMM)
+          ========================================================================= */}
+      {subTab === 'smm' && (
+        <div className="p-5 sm:p-7 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 shadow-sm space-y-6 animate-in fade-in duration-150">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800 flex-wrap gap-2">
+            <div>
+              <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
+                <Zap className="w-5 h-5 text-purple-400" />
+                <span>Integração com API Up Mídias (SMM v2)</span>
+              </h2>
+              <p className="text-xs text-slate-400">
+                Conecte seu painel para consulta de saldo em tempo real e despacho automático de seguidores, curtidas e views.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-400">
+                {smmEnabled ? 'Envio Automático Ativo' : 'Pausado'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSmmEnabled(!smmEnabled)}
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  smmEnabled ? 'bg-purple-600' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    smmEnabled ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {/* Real-Time Balance Display Card */}
+          <div className="p-4 rounded-xl bg-gradient-to-r from-purple-950/50 via-indigo-950/30 to-[#0A0E1A] border border-purple-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <span className="text-xs font-bold text-purple-300 uppercase tracking-wider flex items-center gap-1.5">
+                <TrendingUp className="w-4 h-4 text-purple-400" />
+                <span>Saldo em Tempo Real no Fornecedor</span>
+              </span>
+              <div className="text-2xl sm:text-3xl font-extrabold text-white font-mono tabular-nums tracking-tight mt-1">
+                {smmCurrencyDisplay === 'USD' ? '$' : 'R$'}{' '}
+                {parseFloat(smmBalanceDisplay || '0').toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Utilizado para criação de ordens instantâneas na Up Mídias.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleTestSmmConnection}
+              disabled={isTestingSmm}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-md shadow-purple-950/40 transition-all cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isTestingSmm ? 'animate-spin' : ''}`} />
+              <span>{isTestingSmm ? 'Consultando...' : 'Testar Conexão & Saldo'}</span>
+            </button>
+          </div>
+
+          {/* Test Status Feedback Alert */}
+          {smmTestStatus !== 'idle' && (
+            <div
+              className={`p-3.5 rounded-xl text-xs flex items-start gap-2.5 ${
+                smmTestStatus === 'success'
+                  ? 'bg-emerald-950/50 border border-emerald-500/40 text-emerald-200'
+                  : 'bg-rose-950/50 border border-rose-500/40 text-rose-200'
+              }`}
+            >
+              {smmTestStatus === 'success' ? (
+                <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              )}
+              <div className="leading-snug">{smmTestMessage}</div>
+            </div>
+          )}
+
+          {/* SMM Configuration Form */}
+          <form onSubmit={handleSaveSmm} className="space-y-4">
+            {/* API URL v2 */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  URL da API v2 Up Mídias
+                </label>
+                <span className="text-[11px] text-slate-500">Padrão: https://upmidias.com/api/v2</span>
+              </div>
+              <input
+                type="url"
+                required
+                value={smmUrl}
+                onChange={(e) => setSmmUrl(e.target.value)}
+                placeholder="https://upmidias.com/api/v2"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
+              />
+            </div>
+
+            {/* Chave API com Mostrar/Ocultar Senha */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
+                Chave de API (API Key) Up Mídias
+              </label>
+              <div className="relative">
+                <input
+                  type={showSmmKey ? 'text' : 'password'}
+                  required
+                  value={smmKey}
+                  onChange={(e) => setSmmKey(e.target.value)}
+                  placeholder="Cole sua Chave de API aqui (ex: a8f9c1b2d3e4...)"
+                  className="w-full pl-3.5 pr-11 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSmmKey(!showSmmKey)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+                  title={showSmmKey ? 'Ocultar chave' : 'Mostrar chave'}
+                >
+                  {showSmmKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Obtenha sua chave no painel da Up Mídias em <strong>Configurações da Conta / API</strong>.
+              </p>
+            </div>
+
+            {/* Save Button */}
+            <div className="pt-2">
+              <button
+                type="submit"
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-purple-950/40 transition-all cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>Salvar Configurações Up Mídias</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* =========================================================================
+          BLOCO 2: GATEWAY INFINITEPAY (PIX)
+          ========================================================================= */}
+      {subTab === 'pix' && (
+        <div className="p-5 sm:p-7 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 shadow-sm space-y-6 animate-in fade-in duration-150">
+          <div className="pb-3 border-b border-slate-800">
+            <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
+              <CreditCard className="w-5 h-5 text-emerald-400" />
+              <span>Gateway de Pagamentos InfinitePay (Pix 24h)</span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Detector automático de Chave Pix (CNPJ, CPF, Celular, Email, Aleatória), validador Bacen e webhook.
+            </p>
+          </div>
+
+          <form onSubmit={handleSaveInfinitePay} className="space-y-5">
+            {/* Row 1: Razão Social & Handle */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  Razão Social / Nome do Comerciante
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={merchantName}
+                  onChange={(e) => setMerchantName(e.target.value)}
+                  placeholder="Ex: Social Networks Ltda"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm focus:outline-none focus:border-purple-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  Tag / Handle InfinitePay
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold">
+                    $
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={handle}
+                    onChange={(e) => setHandle(e.target.value)}
+                    placeholder="socialnetworks"
+                    className="w-full pl-7 pr-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Row 2: Chave Pix com DETECTOR AUTOMÁTICO DE TIPO */}
+            <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <label className="block text-xs font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Chave Pix (Detector Automático de Tipo)</span>
+                </label>
+
+                {/* Badge de detecção automática */}
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Tipo: {pixTypeLabel}
+                  </span>
+                  {isPixKeyValid ? (
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center gap-1">
+                      <CheckCircle className="w-3 h-3" />
+                      <span>Bacen Válido</span>
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 flex items-center gap-1">
+                      <AlertCircle className="w-3 h-3" />
+                      <span>Verifique o Formato</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <input
+                type="text"
+                required
+                value={pixKey}
+                onChange={(e) => setPixKey(e.target.value)}
+                placeholder="Digite CNPJ, CPF, Celular, E-mail ou Chave Aleatória EVP..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-emerald-500/40 text-emerald-200 text-xs sm:text-sm font-mono focus:outline-none focus:border-emerald-400"
+              />
+
+              <div className="text-[11px] text-slate-400 flex items-center gap-2 flex-wrap">
+                <span>Formatos suportados:</span>
+                <span className="text-slate-300 font-mono">CNPJ (14 dígitos)</span>
+                <span>·</span>
+                <span className="text-slate-300 font-mono">CPF (11 dígitos)</span>
+                <span>·</span>
+                <span className="text-slate-300 font-mono">Celular (+55...)</span>
+                <span>·</span>
+                <span className="text-slate-300 font-mono">E-mail</span>
+                <span>·</span>
+                <span className="text-slate-300 font-mono">Aleatória / EVP</span>
+              </div>
+            </div>
+
+            {/* PREVIEW DO VALIDADOR BACEN COM QR CODE */}
+            <div className="p-4 rounded-xl bg-gradient-to-br from-slate-900 to-[#0A0E1A] border border-slate-800 flex flex-col sm:flex-row items-center gap-5">
+              {/* QR Code Container */}
+              <div className="w-36 h-36 bg-white p-2 rounded-xl shrink-0 flex items-center justify-center shadow-md">
+                {qrCodeDataUrl ? (
+                  <img
+                    src={qrCodeDataUrl}
+                    alt="Preview QR Code Bacen Pix"
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <QrCode className="w-16 h-16 text-slate-400" />
+                )}
+              </div>
+
+              {/* QR Code details */}
+              <div className="space-y-1.5 flex-1 w-full">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <span className="text-xs font-bold text-white uppercase tracking-wider">
+                    Validador Bacen & Preview QR Code Dinâmico
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Payload padrão EMVCo br.gov.bcb.pix gerado em tempo real com CRC16 validado.
+                </p>
+                <div className="p-2 rounded-lg bg-slate-950 font-mono text-[10px] text-slate-400 break-all border border-slate-800/80 max-h-16 overflow-y-auto">
+                  {pixPayloadString || 'Aguardando chave Pix válida...'}
+                </div>
+              </div>
+            </div>
+
+            {/* Row 3: Token de API & Webhook Secret */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Token API */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  Token de API InfinitePay (API Key)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPixApiKey ? 'text' : 'password'}
+                    value={pixApiKey}
+                    onChange={(e) => setPixApiKey(e.target.value)}
+                    placeholder="inf_live_..."
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPixApiKey(!showPixApiKey)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+                  >
+                    {showPixApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Webhook Secret */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  Webhook Secret (Segredo de Validação)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showWebhookSecret ? 'text' : 'password'}
+                    value={webhookSecret}
+                    onChange={(e) => setWebhookSecret(e.target.value)}
+                    placeholder="whsec_..."
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowWebhookSecret(!showWebhookSecret)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+                  >
+                    {showWebhookSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Webhook URL para cópia */}
+            <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-slate-300 font-bold">
+                <span>URL de Webhook InfinitePay (Notificações Pix)</span>
+                <button
+                  type="button"
+                  onClick={handleCopyWebhookUrl}
+                  className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300 text-xs font-semibold cursor-pointer"
+                >
+                  {copiedWebhookUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedWebhookUrl ? 'URL Copiada!' : 'Copiar URL'}</span>
+                </button>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-950 font-mono text-xs text-slate-300 break-all border border-slate-800">
+                {webhookUrl}
+              </div>
+            </div>
+
+            {/* Verificação Automática do Pix Switch */}
+            <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <span className="text-xs font-bold text-white block">
+                  Sondagem e Verificação Automática do Pix
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Verifica o recebimento bancário e atualiza o status para o cliente sem recarregar a tela.
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="3"
+                  max="60"
+                  value={autoVerifySec}
+                  onChange={(e) => setAutoVerifySec(parseInt(e.target.value, 10) || 12)}
+                  className="w-14 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white font-mono text-xs text-center"
+                  title="Intervalo em segundos"
+                />
+                <span className="text-xs text-slate-400">seg</span>
+                <button
+                  type="button"
+                  onClick={() => setAutoVerify(!autoVerify)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    autoVerify ? 'bg-emerald-500' : 'bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                      autoVerify ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Save Button */}
+            <div className="pt-2">
+              <button
+                type="submit"
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 transition-all cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>Salvar Configurações InfinitePay</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* =========================================================================
+          BLOCO 3: BANCO SUPABASE (OPCIONAL)
+          ========================================================================= */}
+      {subTab === 'supabase' && (
+        <div className="p-5 sm:p-7 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 shadow-sm space-y-6 animate-in fade-in duration-150">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800 flex-wrap gap-2">
+            <div>
+              <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
+                <Database className="w-5 h-5 text-cyan-400" />
+                <span>Banco de Dados Supabase (Opcional)</span>
+              </h2>
+              <p className="text-xs text-slate-400">
+                O sistema já possui persistência em arquivo JSON autônomo. Você pode ativar o Supabase para sincronização em nuvem.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-400">
+                {supabaseEnabled ? 'Supabase Ativo' : 'Desativado'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSupabaseEnabled(!supabaseEnabled)}
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  supabaseEnabled ? 'bg-cyan-500' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    supabaseEnabled ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveSupabase} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  URL do Projeto Supabase
+                </label>
+                <input
+                  type="url"
+                  value={supabaseUrl}
+                  onChange={(e) => setSupabaseUrl(e.target.value)}
+                  placeholder="https://xyzproject.supabase.co"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  Chave Anon / API Key Supabase
+                </label>
+                <div className="relative">
+                  <input
+                    type={showSupabaseKey ? 'text' : 'password'}
+                    value={supabaseAnonKey}
+                    onChange={(e) => setSupabaseAnonKey(e.target.value)}
+                    placeholder="eyJhbGciOiJIUzI1NiIsInR5..."
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-cyan-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSupabaseKey(!showSupabaseKey)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+                  >
+                    {showSupabaseKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Script SQL das Tabelas com Botão de Cópia */}
+            <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-cyan-400" />
+                  <span className="text-xs font-bold text-white uppercase tracking-wider">
+                    Script SQL das Tabelas (pedidos & pacotes)
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopySql}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-950/70 hover:bg-cyan-900/70 text-cyan-300 hover:text-white border border-cyan-800/60 text-xs font-bold transition-all cursor-pointer shadow-sm"
+                >
+                  {copiedSql ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedSql ? 'SQL Copiado!' : 'Copiar Script SQL'}</span>
+                </button>
+              </div>
+
+              <div className="relative rounded-lg bg-slate-950 border border-slate-800 max-h-48 overflow-y-auto p-3">
+                <pre className="text-[11px] font-mono text-cyan-200/90 leading-relaxed whitespace-pre">
+                  {supabaseSqlSchema}
+                </pre>
+              </div>
+            </div>
+
+            {/* Save Button */}
+            <div className="pt-2">
+              <button
+                type="submit"
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold shadow-lg shadow-cyan-950/40 transition-all cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>Salvar Credenciais Supabase</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,358 @@
+import React, { useState } from 'react';
+import { Pedido } from '../../types';
+import {
+  X,
+  ExternalLink,
+  Copy,
+  Check,
+  RotateCcw,
+  RefreshCw,
+  Send,
+  Zap,
+  Instagram,
+  Phone,
+  Clock,
+  ShieldCheck,
+  AlertCircle,
+  FileText,
+  DollarSign,
+  Package
+} from 'lucide-react';
+import { useToast } from '../Toast';
+
+interface OrderDetailsModalProps {
+  order: Pedido | null;
+  onClose: () => void;
+  onResendSmm: (order: Pedido) => void;
+  onCheckSmmStatus: (order: Pedido) => void;
+  onSimulatePaid: (order: Pedido) => void;
+  isResending?: boolean;
+  isCheckingStatus?: boolean;
+  isSimulatingPaid?: boolean;
+}
+
+export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
+  order,
+  onClose,
+  onResendSmm,
+  onCheckSmmStatus,
+  onSimulatePaid,
+  isResending = false,
+  isCheckingStatus = false,
+  isSimulatingPaid = false,
+}) => {
+  const { showToast } = useToast();
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+
+  if (!order) return null;
+
+  const handleCopy = (text: string, type: 'key' | 'id') => {
+    navigator.clipboard.writeText(text);
+    if (type === 'key') {
+      setCopiedKey(true);
+      setTimeout(() => setCopiedKey(false), 2000);
+    } else {
+      setCopiedId(true);
+      setTimeout(() => setCopiedId(false), 2000);
+    }
+    showToast('Copiado para a área de transferência!', 'success');
+  };
+
+  const cleanInstagram = order.cliente_instagram?.replace(/^@/, '') || '';
+  const cleanPhoneDigits = order.cliente_whatsapp?.replace(/\D/g, '') || '';
+  const waUrl = cleanPhoneDigits
+    ? `https://wa.me/55${cleanPhoneDigits.startsWith('55') ? cleanPhoneDigits.slice(2) : cleanPhoneDigits}?text=${encodeURIComponent(`Olá! Referente ao seu pedido #${order.id} no Social Boost:`)}`
+    : null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      {/* Backdrop */}
+      <div
+        className="fixed inset-0 bg-black/85 backdrop-blur-sm transition-opacity"
+        onClick={onClose}
+      />
+
+      {/* Modal Dialog */}
+      <div className="relative w-full max-w-2xl rounded-2xl bg-[#0D1220] border border-slate-800 p-5 sm:p-7 shadow-2xl shadow-purple-950/50 text-slate-100 z-10 max-h-[90vh] flex flex-col my-auto">
+        {/* Header */}
+        <div className="flex items-center justify-between pb-4 border-b border-slate-800 shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400">
+              <Package className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
+                  Pedido #{order.id}
+                </h3>
+                <button
+                  onClick={() => handleCopy(order.id, 'id')}
+                  className="text-slate-400 hover:text-white p-1 rounded transition-colors"
+                  title="Copiar ID"
+                >
+                  {copiedId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5" />
+                <span>{order.data_hora}</span>
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={onClose}
+            className="text-slate-400 hover:text-white p-1.5 rounded-lg bg-slate-800/60 hover:bg-slate-700/80 transition-colors cursor-pointer"
+            aria-label="Fechar modal"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="overflow-y-auto py-4 space-y-4 pr-1">
+          {/* Status Bar */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Pagamento Status */}
+            <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
+              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                Status do Pagamento (Pix)
+              </div>
+              <div className="flex items-center justify-between">
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full ${
+                    order.status_pagamento === 'Aprovado'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : order.status_pagamento === 'Pendente'
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                  }`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${order.status_pagamento === 'Aprovado' ? 'bg-emerald-400' : order.status_pagamento === 'Pendente' ? 'bg-amber-400' : 'bg-rose-400'}`} />
+                  {order.status_pagamento === 'Aprovado' ? 'Pix Aprovado' : order.status_pagamento === 'Pendente' ? 'Aguardando Pix' : 'Recusado'}
+                </span>
+                <span className="font-mono tabular-nums text-sm font-bold text-white">
+                  R$ {Number(order.valor).toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            {/* SMM Status */}
+            <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
+              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                Status Up Mídias (SMM)
+              </div>
+              <div className="flex items-center justify-between">
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full ${
+                    order.status_smm === 'Concluído'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : order.status_smm === 'Em progresso'
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 animate-pulse'
+                      : order.status_smm === 'Erro'
+                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  }`}
+                >
+                  {order.status_smm === 'Concluído' && '🟢 Concluído'}
+                  {order.status_smm === 'Em progresso' && '🔵 Em Progresso'}
+                  {order.status_smm === 'Erro' && '🔴 Erro SMM'}
+                  {order.status_smm === 'Pendente' && '🟡 Pendente'}
+                  {order.status_smm === 'Enviado' && '🚀 Enviado'}
+                  {order.status_smm === 'Parcial' && '🟠 Parcial'}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {order.order_id_fornecedor ? `Ordem #${order.order_id_fornecedor}` : 'Sem ordem'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Dados do Cliente */}
+          <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3">
+            <div className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <span>Dados do Cliente</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/60">
+                <div className="flex items-center gap-2 text-slate-300">
+                  <Instagram className="w-4 h-4 text-pink-400" />
+                  <span className="font-semibold text-white">@{cleanInstagram}</span>
+                </div>
+                {cleanInstagram && (
+                  <a
+                    href={`https://instagram.com/${cleanInstagram}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-pink-400 hover:text-pink-300 transition-colors"
+                  >
+                    <span>Abrir Perfil</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/60">
+                <div className="flex items-center gap-2 text-slate-300">
+                  <Phone className="w-4 h-4 text-emerald-400" />
+                  <span className="font-mono text-white">{order.cliente_whatsapp || 'Não informado'}</span>
+                </div>
+                {waUrl && (
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 hover:text-emerald-300 transition-colors"
+                  >
+                    <span>WhatsApp</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Pacote & Quantidade */}
+          <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2 text-xs">
+            <div className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+              Detalhes do Pacote Adquirido
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-slate-300">
+              <div className="p-2.5 rounded-lg bg-slate-800/50">
+                <span className="text-[10px] text-slate-400 block">Pacote:</span>
+                <span className="font-bold text-white text-xs truncate block">{order.pacote_nome}</span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-800/50">
+                <span className="text-[10px] text-slate-400 block">Quantidade:</span>
+                <span className="font-bold text-white text-xs font-mono tabular-nums">{order.quantidade.toLocaleString('pt-BR')} un.</span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-800/50">
+                <span className="text-[10px] text-slate-400 block">Categoria:</span>
+                <span className="font-bold text-white text-xs capitalize">{order.pacote_categoria}</span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-800/50">
+                <span className="text-[10px] text-slate-400 block">ID Serviço Up Mídias:</span>
+                <span className="font-bold text-purple-300 text-xs font-mono">#{order.service_id || '101'}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Chaves e Identificadores Técnicos */}
+          <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3 text-xs">
+            <div className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+              Chave de Segurança & Identificadores
+            </div>
+
+            {/* Chave do Pedido */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>Chave Única do Pedido (chave_pedido):</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(order.chave_pedido, 'key')}
+                  className="flex items-center gap-1 text-purple-400 hover:text-purple-300 transition-colors"
+                >
+                  {copiedKey ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedKey ? 'Copiada' : 'Copiar Chave'}</span>
+                </button>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950/80 font-mono text-purple-300 text-xs break-all border border-slate-800">
+                {order.chave_pedido || 'N/A'}
+              </div>
+            </div>
+
+            {/* Pix End-to-End & Transaction ID */}
+            {order.pix_end_to_end_id && (
+              <div className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">Pix End-to-End ID (BACEN):</span>
+                <div className="p-2 rounded-lg bg-slate-950 font-mono text-[11px] text-emerald-300 break-all border border-slate-800">
+                  {order.pix_end_to_end_id}
+                </div>
+              </div>
+            )}
+
+            {/* SMM Technical Status / Remains */}
+            {(order.smm_order_status || order.smm_remains !== undefined || order.smm_start_count !== undefined) && (
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                <div className="p-2 rounded-lg bg-slate-800/60">
+                  <span className="text-[10px] text-slate-400 block">Status Provedor:</span>
+                  <span className="font-mono text-cyan-300 text-xs">{order.smm_order_status || 'N/A'}</span>
+                </div>
+                <div className="p-2 rounded-lg bg-slate-800/60">
+                  <span className="text-[10px] text-slate-400 block">Início Contagem:</span>
+                  <span className="font-mono text-slate-200 text-xs">{order.smm_start_count ?? 'N/A'}</span>
+                </div>
+                <div className="p-2 rounded-lg bg-slate-800/60">
+                  <span className="text-[10px] text-slate-400 block">Restantes:</span>
+                  <span className="font-mono text-amber-300 text-xs">{order.smm_remains ?? 'N/A'}</span>
+                </div>
+              </div>
+            )}
+
+            {/* Error Message if any */}
+            {order.mensagem_erro && (
+              <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-800/50 text-rose-300 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold block">Mensagem de Erro:</span>
+                  <span className="font-mono text-[11px]">{order.mensagem_erro}</span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Consultar Status SMM */}
+            <button
+              type="button"
+              disabled={isCheckingStatus}
+              onClick={() => onCheckSmmStatus(order)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-cyan-300 hover:text-white bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-800/60 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isCheckingStatus ? 'animate-spin' : ''}`} />
+              <span>Consultar Up Mídias</span>
+            </button>
+
+            {/* Reenviar para SMM */}
+            <button
+              type="button"
+              disabled={isResending}
+              onClick={() => onResendSmm(order)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-indigo-300 hover:text-white bg-indigo-950/60 hover:bg-indigo-900/60 border border-indigo-800/60 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <Send className={`w-3.5 h-3.5 ${isResending ? 'animate-pulse' : ''}`} />
+              <span>Reenviar Ordem</span>
+            </button>
+
+            {/* DEV Aprovar Pix */}
+            {order.status_pagamento !== 'Aprovado' && (
+              <button
+                type="button"
+                disabled={isSimulatingPaid}
+                onClick={() => onSimulatePaid(order)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-emerald-300 hover:text-white bg-emerald-950/70 hover:bg-emerald-900/70 border border-emerald-700/60 transition-colors disabled:opacity-50 cursor-pointer"
+                title="Aprovação instantânea de teste"
+              >
+                <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                <span>[DEV] Aprovar Pix</span>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-700/80 transition-colors cursor-pointer ml-auto"
+          >
+            Fechar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
