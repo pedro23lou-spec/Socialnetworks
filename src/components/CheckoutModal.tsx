@@ -12,8 +12,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
-import { savePedido, updatePedido } from '../services/supabaseService';
-import { getSavedSmmConfig, sendOrderToSmm } from '../services/smmService';
+import { getSavedPedidos, LOCAL_ORDERS_KEY } from '../services/ordersService';
+import { safeParseJsonResponse } from '../utils/safeFetchJson';
 import {
   formatInstagramTarget,
   isValidInfinitePayCheckoutUrl,
@@ -27,11 +27,21 @@ interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   infinitePayConfig?: InfinitePayConfig;
+  whatsappNumber?: string;
 }
 
-function isJsonResponse(res: Response): boolean {
-  const ct = res.headers.get('content-type') || '';
-  return ct.toLowerCase().includes('application/json');
+function cacheOrderLocally(order: Pedido): void {
+  try {
+    const existing = getSavedPedidos();
+    const idx = existing.findIndex((p) => p.id === order.id);
+    const updated =
+      idx >= 0
+        ? existing.map((p, i) => (i === idx ? { ...p, ...order } : p))
+        : [order, ...existing];
+    localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(updated.slice(0, 50)));
+  } catch {
+    // Ignore local storage errors
+  }
 }
 
 function openExternalCheckoutLink(url: string): void {
@@ -51,6 +61,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   isOpen,
   onClose,
   infinitePayConfig,
+  whatsappNumber,
 }) => {
   const [step, setStep] = useState<'form' | 'redirecting' | 'success'>('form');
   const [hostedCheckoutUrl, setHostedCheckoutUrl] = useState('');
@@ -103,28 +114,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         const queryParams = new URLSearchParams({
           order_id: orderId,
         });
-        const cleanApiKey = sanitizeInfinitePayKey(infinitePayConfig?.apiKey);
-        const headers: Record<string, string> = { Accept: 'application/json' };
-        if (cleanApiKey) {
-          headers['X-Api-Key'] = cleanApiKey;
-        }
 
-        const res = await fetch(`/api/infinitepay/check-status?${queryParams.toString()}`, {
-          headers,
+        const res = await fetch(`/api/orders/status?${queryParams.toString()}`, {
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
         });
-        if (!res.ok || !isJsonResponse(res)) return;
+        const parsed = await safeParseJsonResponse(res);
+        if (!parsed.ok || !parsed.data) return;
 
-        const data = await res.json();
+        const data = parsed.data;
         const isPaid =
           data.paid === true ||
+          data.payment_status === 'approved' ||
           data.status === 'PAID' ||
           data.status === 'APPROVED' ||
-          data.status_pagamento === 'Aprovado' ||
-          data.isPaid === true;
+          data.status_pagamento === 'Aprovado';
 
         if (isPaid && !verifiedRef.current) {
           verifiedRef.current = true;
-          triggerPaymentSuccess();
+          triggerPaymentSuccess(data.order || data.pedido);
         }
       } catch {
         // Silent background polling
@@ -202,8 +210,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     const returnRedirectUrl = `${origin}/sucesso?order_id=${encodeURIComponent(orderId)}`;
     const serviceId = packageItem.serviceId || '101';
 
-    // 1. Save pending order BEFORE requesting/opening checkout so Up Mídias automation
-    //    always has the order ID, package, client target (@ or URL), and exact amount.
+    // 1. Cache pending order locally so the return page can display summary even if offline;
+    //    the serverless handler /api/checkout/create persists it atomically in the DB first.
     const initialPedido: Pedido = {
       id: orderId,
       chave_pedido: orderKey,
@@ -214,6 +222,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       pacote_categoria: packageItem.category,
       quantidade: packageItem.quantity,
       valor: Number((amountCents / 100).toFixed(2)),
+      payment_status: 'pending',
+      smm_status: 'pending',
       status_pagamento: 'Pendente',
       status_smm: 'Pendente',
       checkout_id: orderId,
@@ -221,12 +231,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       service_id: serviceId,
       data_hora: new Date().toLocaleString('pt-BR'),
     };
-
-    try {
-      await savePedido(initialPedido);
-    } catch {
-      // savePedido already persists locally even if remote sync fails
-    }
+    cacheOrderLocally(initialPedido);
 
     try {
       const requestHeaders: Record<string, string> = {
@@ -237,7 +242,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         requestHeaders['X-Api-Key'] = cleanApiKey;
       }
 
-      const chargeRes = await fetch('/api/infinitepay/create-charge', {
+      const chargeRes = await fetch('/api/checkout/create', {
         method: 'POST',
         headers: requestHeaders,
         body: JSON.stringify({
@@ -257,13 +262,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           customer: {
             name: targetHandleDisplay,
             whatsapp: whatsapp.replace(/\D/g, ''),
+            whatsappFormatted: whatsapp,
             instagram: targetHandleDisplay,
             email,
           },
         }),
       });
 
-      if (!isJsonResponse(chargeRes)) {
+      const parsed = await safeParseJsonResponse(chargeRes);
+      if (!parsed.isJson || !parsed.data) {
         setFormValidationError(
           `Não foi possível gerar o link de pagamento de R$ ${formattedPrice}. O serviço de checkout está indisponível no momento.`
         );
@@ -273,12 +280,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         return;
       }
 
-      const chargeData = await chargeRes.json();
+      const chargeData = parsed.data;
       const candidateUrl =
         chargeData?.checkout_url || chargeData?.url || chargeData?.payment_url || '';
 
       if (
-        !chargeRes.ok ||
+        !parsed.ok ||
         !chargeData?.success ||
         !isValidInfinitePayCheckoutUrl(candidateUrl, cleanHandle)
       ) {
@@ -292,8 +299,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         return;
       }
 
-      // 2. Persist generated checkout URL & identifiers onto the saved order
-      await updatePedido(orderId, {
+      // 2. Update local browser cache with the checkout link already persisted in the DB by the server
+      cacheOrderLocally({
+        ...initialPedido,
         checkout_id: String(chargeData.checkout_id || orderId),
         transaction_id: String(chargeData.transaction_id || orderId),
         checkout_url: candidateUrl,
@@ -316,8 +324,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   };
 
-  // Payment Success Handler
-  const triggerPaymentSuccess = async () => {
+  // Payment Success Handler (approval & Up Mídias dispatch run strictly server-side)
+  const triggerPaymentSuccess = (serverOrder?: Partial<Pedido>) => {
     setStep('success');
 
     try {
@@ -326,61 +334,35 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       // safe fallback
     }
 
-    const targetLink = formattedTarget.link;
-
-    // Update order status in local/cloud storage
-    await updatePedido(orderId, {
+    cacheOrderLocally({
+      id: orderId,
+      chave_pedido: orderKey,
+      cliente_whatsapp: whatsapp,
+      cliente_instagram: targetHandleDisplay,
+      pacote_id: packageItem.id,
+      pacote_nome: packageItem.name,
+      pacote_categoria: packageItem.category,
+      quantidade: packageItem.quantity,
+      valor: packageItem.price,
+      payment_status: 'approved',
       status_pagamento: 'Aprovado',
+      smm_status: serverOrder?.smm_status || 'pending',
+      status_smm: serverOrder?.status_smm || 'Pendente',
+      order_id_fornecedor: serverOrder?.order_id_fornecedor,
+      smm_order_id: serverOrder?.smm_order_id,
+      data_hora: new Date().toLocaleString('pt-BR'),
     });
-
-    // Automated SMM Dispatch
-    const smmConfig = getSavedSmmConfig();
-    if (smmConfig.enabled && smmConfig.apiUrl && smmConfig.apiKey && packageItem.serviceId) {
-      try {
-        const smmRes = await sendOrderToSmm({
-          apiUrl: smmConfig.apiUrl,
-          apiKey: smmConfig.apiKey,
-          service: packageItem.serviceId,
-          link: targetLink,
-          quantity: packageItem.quantity,
-        });
-
-        if (smmRes.success && smmRes.orderId) {
-          await updatePedido(orderId, {
-            status_smm: 'Enviado',
-            order_id_fornecedor: smmRes.orderId,
-            smm_response_log: JSON.stringify(smmRes.raw),
-          });
-        }
-      } catch {
-        // silent fallback
-      }
-    }
-
-    // Ping backend webhook
-    try {
-      await fetch('/api/infinitepay/webhook', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          event: 'pix.received',
-          order_id: orderId,
-          order_nsu: orderId,
-          orderKey,
-          amount: packageItem.price,
-          smmConfig,
-        }),
-      });
-    } catch {
-      // silent
-    }
   };
 
-  const whatsappSupportUrl = `https://wa.me/5541991945636?text=${encodeURIComponent(
+  const sanitizedWa = String(whatsappNumber || '').replace(/\D/g, '');
+  const activeWa =
+    sanitizedWa.length >= 10 && sanitizedWa.length <= 15 ? sanitizedWa : '5541991945636';
+
+  const whatsappSupportUrl = `https://wa.me/${activeWa}?text=${encodeURIComponent(
     `Olá! Preciso de ajuda com o pedido #${orderId} (${packageItem.name} - R$ ${formattedPrice}) para ${targetHandleDisplay || 'meu perfil'}.`
   )}`;
 
-  const whatsappConfirmedUrl = `https://wa.me/5541991945636?text=${encodeURIComponent(
+  const whatsappConfirmedUrl = `https://wa.me/${activeWa}?text=${encodeURIComponent(
     `Olá! Meu Pix foi confirmado. Meu pedido é #${orderId} (${packageItem.name}) para ${targetHandleDisplay}.`
   )}`;
 

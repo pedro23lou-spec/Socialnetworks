@@ -1,17 +1,18 @@
-import { SmmConfig } from '../types';
+import { Pedido, SmmConfig } from '../types';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
+import { getAdminAuthHeaders } from './adminAuthService';
 
 export const SMM_CONFIG_KEY = 'social_networks_smm_config_v1';
 
 export const DEFAULT_SMM_CONFIG: SmmConfig = {
-  apiUrl: 'https://upmidias.com/api/v2',
+  apiUrl: 'https://upmidiass.net/api/v2',
   apiKey: '',
   enabled: true,
-  balance: '148.50',
+  balance: '0.00',
   currency: 'BRL',
 };
 
-// Load SMM config from local storage
+// Load SMM config from local storage cache
 export function getSavedSmmConfig(): SmmConfig {
   try {
     const raw = localStorage.getItem(SMM_CONFIG_KEY);
@@ -25,7 +26,7 @@ export function getSavedSmmConfig(): SmmConfig {
   return DEFAULT_SMM_CONFIG;
 }
 
-// Save SMM config to local storage
+// Save SMM config to local storage cache
 export function saveSmmConfig(config: SmmConfig): void {
   try {
     localStorage.setItem(SMM_CONFIG_KEY, JSON.stringify(config));
@@ -34,26 +35,47 @@ export function saveSmmConfig(config: SmmConfig): void {
   }
 }
 
-// Test SMM connection & fetch balance via server proxy
+// Test SMM connection & fetch real balance via /api/smm/balance
 export async function testSmmConnection(
-  apiUrl: string,
-  apiKey: string
-): Promise<{ success: boolean; balance?: string; currency?: string; error?: string }> {
+  apiUrl?: string,
+  apiKey?: string
+): Promise<{
+  success: boolean;
+  requiresReauth?: boolean;
+  balance?: string;
+  currency?: string;
+  error?: string;
+}> {
   try {
     const res = await fetch('/api/smm/balance', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiUrl, apiKey }),
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+      body: JSON.stringify({
+        ...(apiUrl ? { apiUrl } : {}),
+        ...(apiKey ? { apiKey } : {}),
+      }),
     });
 
     const parsed = await safeParseJsonResponse(res);
+    if (parsed.status === 401) {
+      return {
+        success: false,
+        requiresReauth: true,
+        error: parsed.data?.error || 'Sessão expirada. Faça login novamente em /adm.',
+      };
+    }
+
     if (!parsed.ok || !parsed.data?.success) {
       return {
         success: false,
         error:
           parsed.data?.error ||
           parsed.errorMessage ||
-          'Não foi possível autenticar com o provedor SMM.',
+          'Não foi possível autenticar com a Up Mídias.',
       };
     }
 
@@ -70,29 +92,53 @@ export async function testSmmConnection(
   }
 }
 
-// Send order to SMM provider via server proxy
+// Send / resend order to Up Mídias via /api/smm/order (updates DB & prevents duplicate order IDs)
 export async function sendOrderToSmm(params: {
-  apiUrl: string;
-  apiKey: string;
+  apiUrl?: string;
+  apiKey?: string;
   service: string | number;
   link: string;
   quantity: number;
-}): Promise<{ success: boolean; orderId?: string | number; error?: string; raw?: any }> {
+  localOrderId?: string;
+  orderSnapshot?: Pedido;
+}): Promise<{
+  success: boolean;
+  requiresReauth?: boolean;
+  duplicatePrevented?: boolean;
+  orderId?: string | number;
+  pedido?: Pedido;
+  message?: string;
+  error?: string;
+  raw?: any;
+}> {
   try {
     const res = await fetch('/api/smm/order', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getAdminAuthHeaders(),
+      },
       body: JSON.stringify(params),
     });
 
     const parsed = await safeParseJsonResponse(res);
+    if (parsed.status === 401) {
+      return {
+        success: false,
+        requiresReauth: true,
+        error: parsed.data?.error || 'Sessão expirada. Faça login novamente em /adm.',
+      };
+    }
+
     if (!parsed.ok || !parsed.data?.success) {
       return {
         success: false,
         error:
           parsed.data?.error ||
           parsed.errorMessage ||
-          'Erro ao registrar pedido no provedor SMM.',
+          'Erro ao registrar pedido na Up Mídias.',
+        pedido: parsed.data?.pedido,
         raw: parsed.isJson
           ? parsed.data
           : { httpStatus: parsed.status, snippet: parsed.snippet },
@@ -101,7 +147,10 @@ export async function sendOrderToSmm(params: {
 
     return {
       success: true,
-      orderId: parsed.data.order,
+      duplicatePrevented: Boolean(parsed.data.duplicate_prevented),
+      orderId: parsed.data.smm_order_id || parsed.data.order,
+      pedido: parsed.data.pedido,
+      message: parsed.data.message,
       raw: parsed.data,
     };
   } catch (err: any) {
@@ -112,7 +161,7 @@ export async function sendOrderToSmm(params: {
   }
 }
 
-// Check status of a single order in SMM provider
+// Check status of a single order in Up Mídias
 export async function checkSmmOrderStatus(params: {
   apiUrl?: string;
   apiKey?: string;
@@ -120,6 +169,7 @@ export async function checkSmmOrderStatus(params: {
   localOrderId?: string;
 }): Promise<{
   success: boolean;
+  requiresReauth?: boolean;
   status_smm?: string;
   raw_status?: string;
   start_count?: number | string;
@@ -130,18 +180,30 @@ export async function checkSmmOrderStatus(params: {
   try {
     const res = await fetch('/api/smm/status', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getAdminAuthHeaders(),
+      },
       body: JSON.stringify(params),
     });
 
     const parsed = await safeParseJsonResponse(res);
+    if (parsed.status === 401) {
+      return {
+        success: false,
+        requiresReauth: true,
+        error: parsed.data?.error || 'Sessão expirada. Faça login novamente em /adm.',
+      };
+    }
+
     if (!parsed.ok || !parsed.data?.success) {
       return {
         success: false,
         error:
           parsed.data?.error ||
           parsed.errorMessage ||
-          'Não foi possível consultar o status da ordem no SMM.',
+          'Não foi possível consultar o status da ordem na Up Mídias.',
       };
     }
 
@@ -161,31 +223,44 @@ export async function checkSmmOrderStatus(params: {
   }
 }
 
-// Sync all pending/active SMM orders with provider
+// Sync all pending/active SMM orders with Up Mídias
 export async function syncAllSmmOrders(params: {
   apiUrl?: string;
   apiKey?: string;
 }): Promise<{
   success: boolean;
+  requiresReauth?: boolean;
   totalUpdated?: number;
   pedidos?: any[];
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/smm/sync-all', {
+    const res = await fetch('/api/smm/status?mode=sync-all', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+      body: JSON.stringify({ ...params, mode: 'sync-all' }),
     });
 
     const parsed = await safeParseJsonResponse(res);
+    if (parsed.status === 401) {
+      return {
+        success: false,
+        requiresReauth: true,
+        error: parsed.data?.error || 'Sessão expirada. Faça login novamente em /adm.',
+      };
+    }
+
     if (!parsed.ok || !parsed.data?.success) {
       return {
         success: false,
         error:
           parsed.data?.error ||
           parsed.errorMessage ||
-          'Erro ao sincronizar ordens com o fornecedor SMM.',
+          'Erro ao sincronizar ordens com a Up Mídias.',
       };
     }
 

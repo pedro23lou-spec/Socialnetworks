@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { InfinitePayConfig, SmmConfig, SupabaseConfig } from '../../types';
+import { InfinitePayConfig, SmmConfig, SupabaseConfig, WhatsAppConfig } from '../../types';
 import {
   Settings,
   Zap,
@@ -14,21 +14,24 @@ import {
   AlertCircle,
   QrCode,
   ShieldCheck,
-  Server,
   FileText,
   Save,
-  Sliders,
-  DollarSign,
   TrendingUp,
   Sparkles,
   Lock,
   KeyRound,
   User,
   LogIn,
-  Clock
+  Clock,
+  MessageCircle,
+  ExternalLink
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { testSmmConnection } from '../../services/smmService';
+import {
+  BackendStorageDriver,
+  DEFAULT_WHATSAPP_CONFIG,
+} from '../../services/settingsService';
 import {
   getAdminCredentialInfo,
   saveAdminCredentials,
@@ -37,17 +40,20 @@ import {
 import { autoDetectPixType, buildBacenPixPayload, DetectedPixType } from '../../utils/pixValidator';
 import QRCode from 'qrcode';
 
-export type SettingsSubTab = 'smm' | 'pix' | 'supabase' | 'security';
+export type SettingsSubTab = 'smm' | 'pix' | 'whatsapp' | 'supabase' | 'security';
 
 interface SettingsSectionProps {
   smmConfig: SmmConfig;
-  onSaveSmmConfig: (config: SmmConfig) => void;
+  onSaveSmmConfig: (config: SmmConfig) => void | Promise<void>;
   infinitePayConfig: InfinitePayConfig;
-  onSaveInfinitePayConfig: (config: InfinitePayConfig) => void;
+  onSaveInfinitePayConfig: (config: InfinitePayConfig) => void | Promise<void>;
+  whatsappConfig?: WhatsAppConfig;
+  onSaveWhatsappConfig?: (config: WhatsAppConfig) => void | Promise<void>;
   supabaseConfig: SupabaseConfig;
   onSaveSupabaseConfig: (config: SupabaseConfig) => void;
   supabaseSqlSchema: string;
   initialSubTab?: SettingsSubTab;
+  storageDriver?: BackendStorageDriver;
   onRequireReauth?: () => void;
 }
 
@@ -56,10 +62,13 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   onSaveSmmConfig,
   infinitePayConfig,
   onSaveInfinitePayConfig,
+  whatsappConfig = DEFAULT_WHATSAPP_CONFIG,
+  onSaveWhatsappConfig,
   supabaseConfig,
   onSaveSupabaseConfig,
   supabaseSqlSchema,
   initialSubTab = 'smm',
+  storageDriver,
   onRequireReauth,
 }) => {
   const { showToast } = useToast();
@@ -76,32 +85,45 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   // ==========================================
   // 1. SMM CONFIG LOCAL STATE
   // ==========================================
-  const [smmUrl, setSmmUrl] = useState(smmConfig.apiUrl || 'https://upmidias.com/api/v2');
+  const [smmUrl, setSmmUrl] = useState(smmConfig.apiUrl || 'https://upmidiass.net/api/v2');
   const [smmKey, setSmmKey] = useState(smmConfig.apiKey || '');
   const [smmEnabled, setSmmEnabled] = useState(smmConfig.enabled !== false);
   const [showSmmKey, setShowSmmKey] = useState(false);
   const [isTestingSmm, setIsTestingSmm] = useState(false);
+  const [isSavingSmm, setIsSavingSmm] = useState(false);
   const [smmTestStatus, setSmmTestStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [smmTestMessage, setSmmTestMessage] = useState('');
-  const [smmBalanceDisplay, setSmmBalanceDisplay] = useState(smmConfig.balance || '148.50');
+  const [smmBalanceDisplay, setSmmBalanceDisplay] = useState(smmConfig.balance || '0.00');
   const [smmCurrencyDisplay, setSmmCurrencyDisplay] = useState(smmConfig.currency || 'BRL');
 
-  const handleTestSmmConnection = async () => {
-    if (!smmUrl.trim() || !smmKey.trim()) {
-      showToast('Preencha a URL da API v2 e a Chave API para testar.', 'error');
-      return;
-    }
+  useEffect(() => {
+    setSmmUrl(smmConfig.apiUrl || 'https://upmidiass.net/api/v2');
+    setSmmKey(smmConfig.apiKey || '');
+    setSmmEnabled(smmConfig.enabled !== false);
+    if (smmConfig.balance !== undefined) setSmmBalanceDisplay(smmConfig.balance || '0.00');
+    if (smmConfig.currency) setSmmCurrencyDisplay(smmConfig.currency);
+  }, [smmConfig]);
 
+  const handleTestSmmConnection = async () => {
     setIsTestingSmm(true);
     setSmmTestStatus('idle');
     setSmmTestMessage('');
 
     try {
-      const res = await testSmmConnection(smmUrl.trim(), smmKey.trim());
+      const res = await testSmmConnection(
+        smmUrl.trim() || undefined,
+        smmKey.trim() || undefined
+      );
+      if (res.requiresReauth) {
+        onRequireReauth?.();
+        return;
+      }
       if (res.success) {
         setSmmTestStatus('success');
-        setSmmTestMessage(`Conexão realizada com sucesso! Saldo retornado: ${res.currency || 'BRL'} ${res.balance || '0.00'}`);
-        if (res.balance) setSmmBalanceDisplay(res.balance);
+        setSmmTestMessage(
+          `Conexão realizada com sucesso! Saldo retornado: ${res.currency || 'BRL'} ${res.balance || '0.00'}`
+        );
+        if (res.balance !== undefined) setSmmBalanceDisplay(res.balance);
         if (res.currency) setSmmCurrencyDisplay(res.currency);
         showToast('Up Mídias conectado com sucesso!', 'success');
       } else {
@@ -111,26 +133,30 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       }
     } catch (err: any) {
       setSmmTestStatus('error');
-      setSmmTestMessage(err.message || 'Erro de conexão.');
+      setSmmTestMessage(err?.message || 'Erro de conexão.');
       showToast('Erro de conexão com Up Mídias.', 'error');
     } finally {
       setIsTestingSmm(false);
     }
   };
 
-  const handleSaveSmm = (e: React.FormEvent) => {
+  const handleSaveSmm = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated: SmmConfig = {
-      ...smmConfig,
-      apiUrl: smmUrl.trim(),
-      apiKey: smmKey.trim(),
-      enabled: smmEnabled,
-      balance: smmBalanceDisplay,
-      currency: smmCurrencyDisplay,
-      lastTestedAt: Date.now(),
-    };
-    onSaveSmmConfig(updated);
-    showToast('Configurações da Up Mídias salvas com sucesso!', 'success');
+    setIsSavingSmm(true);
+    try {
+      const updated: SmmConfig = {
+        ...smmConfig,
+        apiUrl: smmUrl.trim() || 'https://upmidiass.net/api/v2',
+        apiKey: smmKey.trim(),
+        enabled: smmEnabled,
+        balance: smmBalanceDisplay,
+        currency: smmCurrencyDisplay,
+        lastTestedAt: Date.now(),
+      };
+      await onSaveSmmConfig(updated);
+    } finally {
+      setIsSavingSmm(false);
+    }
   };
 
   // ==========================================
@@ -146,6 +172,55 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   const [showPixApiKey, setShowPixApiKey] = useState(false);
   const [showWebhookSecret, setShowWebhookSecret] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
+  const [isSavingPix, setIsSavingPix] = useState(false);
+
+  useEffect(() => {
+    setMerchantName(infinitePayConfig.merchantName || 'Social Networks');
+    setHandle(infinitePayConfig.handle || 'socialnetworks');
+    setPixKey(infinitePayConfig.pixKey || '45.123.456/0001-90');
+    setPixApiKey(infinitePayConfig.apiKey || '');
+    setWebhookSecret(infinitePayConfig.webhookSecret || '');
+    setAutoVerify(infinitePayConfig.autoVerifyEnabled !== false);
+    setAutoVerifySec(infinitePayConfig.autoVerifySeconds || 12);
+  }, [infinitePayConfig]);
+
+  // ==========================================
+  // 2B. WHATSAPP SUPPORT LOCAL STATE
+  // ==========================================
+  const [waNumber, setWaNumber] = useState(whatsappConfig.number || DEFAULT_WHATSAPP_CONFIG.number);
+  const [waMessage, setWaMessage] = useState(
+    whatsappConfig.message || DEFAULT_WHATSAPP_CONFIG.message
+  );
+  const [isSavingWa, setIsSavingWa] = useState(false);
+
+  useEffect(() => {
+    setWaNumber(whatsappConfig.number || DEFAULT_WHATSAPP_CONFIG.number);
+    setWaMessage(whatsappConfig.message || DEFAULT_WHATSAPP_CONFIG.message);
+  }, [whatsappConfig]);
+
+  const sanitizedWaNumber = waNumber.replace(/\D/g, '');
+  const isWaNumberValid = sanitizedWaNumber.length >= 10 && sanitizedWaNumber.length <= 15;
+  const waPreviewUrl = `https://wa.me/${
+    isWaNumberValid ? sanitizedWaNumber : DEFAULT_WHATSAPP_CONFIG.number
+  }?text=${encodeURIComponent(waMessage.trim() || DEFAULT_WHATSAPP_CONFIG.message)}`;
+
+  const handleSaveWhatsapp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isWaNumberValid) {
+      showToast('Informe um número de WhatsApp válido com DDI e DDD (10 a 15 dígitos).', 'error');
+      return;
+    }
+    if (!onSaveWhatsappConfig) return;
+    setIsSavingWa(true);
+    try {
+      await onSaveWhatsappConfig({
+        number: sanitizedWaNumber,
+        message: waMessage.trim() || DEFAULT_WHATSAPP_CONFIG.message,
+      });
+    } finally {
+      setIsSavingWa(false);
+    }
+  };
 
   // Bacen auto-detect & QR Code Preview state
   const [detectedType, setDetectedType] = useState<DetectedPixType>('cnpj');
@@ -186,8 +261,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   }, [pixKey, merchantName]);
 
   const webhookUrl = typeof window !== 'undefined'
-    ? `${window.location.origin}/api/infinitepay/webhook`
-    : 'https://seusite.com/api/infinitepay/webhook';
+    ? `${window.location.origin}/api/webhook/infinitepay`
+    : 'https://socialnetworks.vercel.app/api/webhook/infinitepay';
 
   const handleCopyWebhookUrl = () => {
     navigator.clipboard.writeText(webhookUrl);
@@ -196,22 +271,26 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
     showToast('URL do Webhook copiada!', 'info');
   };
 
-  const handleSaveInfinitePay = (e: React.FormEvent) => {
+  const handleSaveInfinitePay = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated: InfinitePayConfig = {
-      ...infinitePayConfig,
-      merchantName: merchantName.trim(),
-      handle: handle.trim().replace(/[$@]/g, ''),
-      pixKey: pixKey.trim(),
-      pixKeyType: (detectedType === 'unknown' ? 'cnpj' : detectedType) as any,
-      apiKey: pixApiKey.trim(),
-      webhookSecret: webhookSecret.trim(),
-      autoVerifyEnabled: autoVerify,
-      autoVerifySeconds: Number(autoVerifySec) || 12,
-      enabled: true,
-    };
-    onSaveInfinitePayConfig(updated);
-    showToast('Configurações Pix da InfinitePay salvas!', 'success');
+    setIsSavingPix(true);
+    try {
+      const updated: InfinitePayConfig = {
+        ...infinitePayConfig,
+        merchantName: merchantName.trim(),
+        handle: handle.trim().replace(/[$@]/g, ''),
+        pixKey: pixKey.trim(),
+        pixKeyType: (detectedType === 'unknown' ? 'cnpj' : detectedType) as any,
+        apiKey: pixApiKey.trim(),
+        webhookSecret: webhookSecret.trim(),
+        autoVerifyEnabled: autoVerify,
+        autoVerifySeconds: Number(autoVerifySec) || 12,
+        enabled: true,
+      };
+      await onSaveInfinitePayConfig(updated);
+    } finally {
+      setIsSavingPix(false);
+    }
   };
 
   // ==========================================
@@ -327,11 +406,23 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   };
 
   const storageSourceLabel: Record<AdminCredentialInfo['storageSource'], string> = {
+    postgres: 'PostgreSQL (Vercel / Neon)',
     server: 'Servidor (Hash seguro)',
     supabase: 'Supabase + Navegador',
     local: 'Navegador (Hash local)',
     default: 'Padrão inicial',
   };
+
+  const activeDbLabel =
+    storageDriver === 'postgres'
+      ? 'PostgreSQL (Vercel / Neon)'
+      : storageDriver === 'supabase'
+      ? 'Supabase (Nuvem)'
+      : storageDriver === 'local'
+      ? 'Arquivo JSON local'
+      : storageDriver === 'ephemeral'
+      ? 'Temporário (configure POSTGRES_URL na Vercel)'
+      : 'Sincronização automática';
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -386,7 +477,23 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           <span>Gateway InfinitePay (Pix)</span>
         </button>
 
-        {/* Bloco 3: Segurança & Acesso ADM */}
+        {/* Bloco 3: WhatsApp Suporte */}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'whatsapp'}
+          onClick={() => setSubTab('whatsapp')}
+          className={`flex-1 min-w-fit shrink-0 whitespace-nowrap py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
+            subTab === 'whatsapp'
+              ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+          }`}
+        >
+          <MessageCircle className="w-4 h-4 text-[#25D366] shrink-0" />
+          <span>WhatsApp Suporte</span>
+        </button>
+
+        {/* Bloco 4: Segurança & Acesso ADM */}
         <button
           type="button"
           role="tab"
@@ -402,7 +509,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           <span>Segurança & Acesso ADM</span>
         </button>
 
-        {/* Bloco 4: Supabase */}
+        {/* Bloco 5: Banco de Dados */}
         <button
           type="button"
           role="tab"
@@ -415,7 +522,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           }`}
         >
           <Database className="w-4 h-4 text-cyan-300 shrink-0" />
-          <span>Banco Supabase (Opcional)</span>
+          <span>Banco de Dados</span>
         </button>
       </div>
 
@@ -508,14 +615,14 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                 <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
                   URL da API v2 Up Mídias
                 </label>
-                <span className="text-[11px] text-slate-500">Padrão: https://upmidias.com/api/v2</span>
+                <span className="text-[11px] text-slate-500">Padrão: https://upmidiass.net/api/v2</span>
               </div>
               <input
                 type="url"
                 required
                 value={smmUrl}
                 onChange={(e) => setSmmUrl(e.target.value)}
-                placeholder="https://upmidias.com/api/v2"
+                placeholder="https://upmidiass.net/api/v2"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
               />
             </div>
@@ -528,10 +635,9 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               <div className="relative">
                 <input
                   type={showSmmKey ? 'text' : 'password'}
-                  required
                   value={smmKey}
                   onChange={(e) => setSmmKey(e.target.value)}
-                  placeholder="Cole sua Chave de API aqui (ex: a8f9c1b2d3e4...)"
+                  placeholder="Cole sua Chave de API aqui (ou use UPMIDIAS_API_KEY na Vercel)"
                   className="w-full pl-3.5 pr-11 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
                 />
                 <button
@@ -544,7 +650,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Obtenha sua chave no painel da Up Mídias em <strong>Configurações da Conta / API</strong>.
+                Salva de forma persistente no banco de dados. Se deixar em branco, o servidor usa a variável <span className="font-mono text-slate-400">UPMIDIAS_API_KEY</span> configurada na Vercel.
               </p>
             </div>
 
@@ -552,10 +658,11 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             <div className="pt-2">
               <button
                 type="submit"
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-purple-950/40 transition-all cursor-pointer"
+                disabled={isSavingSmm}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-purple-950/40 transition-all cursor-pointer disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
-                <span>Salvar Configurações Up Mídias</span>
+                <span>{isSavingSmm ? 'Salvando...' : 'Salvar Configurações Up Mídias'}</span>
               </button>
             </div>
           </form>
@@ -805,10 +912,11 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             <div className="pt-2">
               <button
                 type="submit"
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 transition-all cursor-pointer"
+                disabled={isSavingPix}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 transition-all cursor-pointer disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
-                <span>Salvar Configurações InfinitePay</span>
+                <span>{isSavingPix ? 'Salvando...' : 'Salvar Configurações InfinitePay'}</span>
               </button>
             </div>
           </form>
@@ -816,7 +924,101 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       )}
 
       {/* =========================================================================
-          BLOCO 3: BANCO SUPABASE (OPCIONAL)
+          BLOCO 2B: WHATSAPP SUPORTE
+          ========================================================================= */}
+      {subTab === 'whatsapp' && (
+        <div className="p-5 sm:p-7 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 shadow-sm space-y-6 animate-in fade-in duration-150">
+          <div className="pb-3 border-b border-slate-800">
+            <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
+              <MessageCircle className="w-5 h-5 text-[#25D366]" />
+              <span>WhatsApp de Suporte da Loja</span>
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Define o número e a mensagem inicial do botão flutuante, do checkout e da página de acompanhamento de pedidos.
+            </p>
+          </div>
+
+          <form onSubmit={handleSaveWhatsapp} className="space-y-4 max-w-xl">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="wa-support-number"
+                className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+              >
+                Número WhatsApp (DDI + DDD + Número)
+              </label>
+              <input
+                id="wa-support-number"
+                type="tel"
+                required
+                value={waNumber}
+                onChange={(e) => setWaNumber(e.target.value.replace(/[^\d+\s()-]/g, ''))}
+                placeholder="5541991945636"
+                className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border text-white text-xs sm:text-sm font-mono focus:outline-none ${
+                  waNumber && !isWaNumberValid
+                    ? 'border-rose-500/80 focus:border-rose-400'
+                    : 'border-slate-700/80 focus:border-[#25D366]'
+                }`}
+              />
+              <p className="text-[11px] text-slate-500">
+                Apenas dígitos no formato internacional. Ex.: Brasil (<span className="font-mono">55</span>) + DDD (<span className="font-mono">41</span>) + número → <span className="font-mono text-slate-300">5541991945636</span>.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="wa-support-message"
+                className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+              >
+                Mensagem Inicial Padrão
+              </label>
+              <textarea
+                id="wa-support-message"
+                rows={3}
+                maxLength={400}
+                value={waMessage}
+                onChange={(e) => setWaMessage(e.target.value)}
+                placeholder="Olá! Vim pelo site Social Networks e preciso de suporte."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm focus:outline-none focus:border-[#25D366] resize-none"
+              />
+            </div>
+
+            {/* Live link preview */}
+            <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Prévia do link gerado
+                </span>
+                <a
+                  href={waPreviewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#25D366] hover:underline"
+                >
+                  <span>Testar link</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 break-all">
+                {waPreviewUrl}
+              </div>
+            </div>
+
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={isSavingWa || !isWaNumberValid}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 text-xs font-extrabold shadow-lg shadow-[#25D366]/20 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSavingWa ? 'Salvando...' : 'Salvar WhatsApp'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* =========================================================================
+          BLOCO 3: BANCO DE DADOS (POSTGRES / SUPABASE)
           ========================================================================= */}
       {subTab === 'supabase' && (
         <div className="p-5 sm:p-7 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 shadow-sm space-y-6 animate-in fade-in duration-150">
@@ -824,10 +1026,10 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             <div>
               <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
                 <Database className="w-5 h-5 text-cyan-400" />
-                <span>Banco de Dados Supabase (Opcional)</span>
+                <span>Banco de Dados (PostgreSQL / Supabase)</span>
               </h2>
               <p className="text-xs text-slate-400">
-                O sistema já possui persistência em arquivo JSON autônomo. Você pode ativar o Supabase para sincronização em nuvem.
+                Persistência ativa no servidor: <strong className="text-cyan-300">{activeDbLabel}</strong>. As tabelas no PostgreSQL são criadas automaticamente quando <span className="font-mono">POSTGRES_URL</span> ou <span className="font-mono">DATABASE_URL</span> estiverem vinculadas na Vercel.
               </p>
             </div>
 

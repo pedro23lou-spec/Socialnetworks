@@ -7,3 +7,5 @@ coverage/
 .env*
 !.env.example
 admin_credentials.json
+settings_storage.json
+orders_storage.json

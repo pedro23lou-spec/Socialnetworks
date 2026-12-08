@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { PackageItem, PackageCategory, InfinitePayConfig } from './types';
+import { PackageItem, PackageCategory, InfinitePayConfig, WhatsAppConfig } from './types';
 import { DEFAULT_PACKAGES } from './data/defaultPackages';
 import { ToastProvider, useToast } from './components/Toast';
 import { Header } from './components/Header';
@@ -12,7 +12,12 @@ import { AdminPanel } from './components/AdminPanel';
 import { AdminLoginView } from './components/AdminLoginView';
 import { SuccessPage } from './components/SuccessPage';
 import { WhatsAppFloatingButton } from './components/WhatsAppFloatingButton';
-import { logoutAdminSession } from './services/adminAuthService';
+import { hasInMemoryServerToken, logoutAdminSession } from './services/adminAuthService';
+import {
+  fetchPublicStoreSettings,
+  getSavedWhatsAppConfig,
+  saveWhatsAppConfigLocal,
+} from './services/settingsService';
 import { sanitizeInfinitePayHandle, sanitizeInfinitePayKey } from './utils/infinitePayValidator';
 
 const STORAGE_KEY = 'social_networks_packages_v3';
@@ -44,7 +49,10 @@ function isAdmRoutePath(): boolean {
 function hasValidAdminSession(): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    return sessionStorage.getItem(ADMIN_AUTH_SESSION_KEY) === ADMIN_AUTH_TOKEN;
+    return (
+      sessionStorage.getItem(ADMIN_AUTH_SESSION_KEY) === ADMIN_AUTH_TOKEN &&
+      hasInMemoryServerToken()
+    );
   } catch {
     return false;
   }
@@ -111,6 +119,37 @@ function MainApp() {
       // Ignore
     }
   }, [infinitePayConfig]);
+
+  // WhatsApp support config state (hydrated from public DB settings)
+  const [whatsappConfig, setWhatsappConfig] = useState<WhatsAppConfig>(getSavedWhatsAppConfig);
+
+  const handleUpdateWhatsappConfig = (next: WhatsAppConfig) => {
+    setWhatsappConfig(next);
+    saveWhatsAppConfigLocal(next);
+  };
+
+  // Load non-secret public storefront settings (WhatsApp number/message & InfinitePay handle)
+  useEffect(() => {
+    let active = true;
+    fetchPublicStoreSettings().then((pub) => {
+      if (!active || !pub) return;
+      if (pub.whatsapp) {
+        setWhatsappConfig(pub.whatsapp);
+      }
+      if (pub.infinitepayHandle || pub.merchantName) {
+        setInfinitePayConfig((prev) => ({
+          ...prev,
+          ...(pub.infinitepayHandle
+            ? { handle: sanitizeInfinitePayHandle(pub.infinitepayHandle, prev.handle) }
+            : {}),
+          ...(pub.merchantName ? { merchantName: pub.merchantName } : {}),
+        }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Customer Success Page Route Detection (/sucesso?order_id=... or ?order_nsu=...)
   const [isSuccessRoute, setIsSuccessRoute] = useState<boolean>(() => {
@@ -241,7 +280,7 @@ function MainApp() {
     }
     setIsAdminAuthenticated(false);
     setIsAdminRoute(true);
-    showToast('Faça login novamente para confirmar a alteração de credenciais.', 'info');
+    showToast('Sua sessão administrativa expirou. Faça login novamente.', 'info');
   };
 
   const handleGoToStore = () => {
@@ -267,6 +306,8 @@ function MainApp() {
           onRequireReauth={handleRequireReauth}
           infinitePayConfig={infinitePayConfig}
           onUpdateInfinitePayConfig={setInfinitePayConfig}
+          whatsappConfig={whatsappConfig}
+          onUpdateWhatsappConfig={handleUpdateWhatsappConfig}
         />
       </div>
     );
@@ -287,7 +328,7 @@ function MainApp() {
         {isSuccessRoute ? (
           /* ================= PÁGINA DE SUCESSO PÓS-PAGAMENTO (/sucesso) ================= */
           <div className="animate-in fade-in duration-300">
-            <SuccessPage onGoHome={handleGoToStore} />
+            <SuccessPage onGoHome={handleGoToStore} whatsappNumber={whatsappConfig.number} />
           </div>
         ) : isAdminRoute ? (
           /* ================= LOGIN ADMINISTRATIVO EXCLUSIVO (/adm) ================= */
@@ -325,10 +366,16 @@ function MainApp() {
         isOpen={isCheckoutOpen}
         onClose={handleCloseCheckout}
         infinitePayConfig={infinitePayConfig}
+        whatsappNumber={whatsappConfig.number}
       />
 
       {/* Botão Flutuante do WhatsApp com balão temporário "Chamar suporte" */}
-      {!isAdminRoute && <WhatsAppFloatingButton />}
+      {!isAdminRoute && (
+        <WhatsAppFloatingButton
+          phoneNumber={whatsappConfig.number}
+          defaultMessage={whatsappConfig.message}
+        />
+      )}
     </div>
   );
 }

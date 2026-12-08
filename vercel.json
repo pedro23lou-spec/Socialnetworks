@@ -1,5 +1,14 @@
 {
   "rewrites": [
+    { "source": "/api/infinitepay/create-charge", "destination": "/api/checkout/create" },
+    { "source": "/api/infinitepay/verify-pix", "destination": "/api/orders/approve" },
+    { "source": "/api/infinitepay/webhook", "destination": "/api/webhook/infinitepay" },
+    { "source": "/api/infinitepay/check-status", "destination": "/api/orders/status" },
+    { "source": "/api/pedidos", "destination": "/api/orders" },
+    { "source": "/api/pedidos/:id", "destination": "/api/orders/:id" },
+    { "source": "/api/smm/sync-all", "destination": "/api/smm/status?mode=sync-all" },
+    { "source": "/api/admin/logout", "destination": "/api/admin/login?action=logout" },
+    { "source": "/api/(.*)", "destination": "/api/$1" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }

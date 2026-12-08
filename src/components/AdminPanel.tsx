@@ -1,5 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { PackageItem, InfinitePayConfig, Pedido, SmmConfig, SupabaseConfig } from '../types';
+import {
+  PackageItem,
+  InfinitePayConfig,
+  Pedido,
+  SmmConfig,
+  SupabaseConfig,
+  WhatsAppConfig,
+} from '../types';
 import { useToast } from './Toast';
 import {
   getSavedSmmConfig,
@@ -16,6 +23,12 @@ import {
   saveSupabaseConfig,
   SUPABASE_SQL_SCHEMA
 } from '../services/supabaseService';
+import {
+  BackendStorageDriver,
+  fetchAdminSettingsFromServer,
+  saveAdminSettingsToServer,
+} from '../services/settingsService';
+import { getAdminAuthHeaders } from '../services/adminAuthService';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
 import { formatInstagramTarget } from '../utils/infinitePayValidator';
 
@@ -39,6 +52,8 @@ interface AdminPanelProps {
   onRequireReauth?: () => void;
   infinitePayConfig: InfinitePayConfig;
   onUpdateInfinitePayConfig: (config: InfinitePayConfig) => void;
+  whatsappConfig: WhatsAppConfig;
+  onUpdateWhatsappConfig: (config: WhatsAppConfig) => void;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -52,6 +67,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onRequireReauth,
   infinitePayConfig,
   onUpdateInfinitePayConfig,
+  whatsappConfig,
+  onUpdateWhatsappConfig,
 }) => {
   const { showToast } = useToast();
 
@@ -97,22 +114,71 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [activeTab]);
 
   // ==========================================
-  // SMM CONFIGURATION & REAL-TIME BALANCE
+  // SMM, GATEWAY & WHATSAPP CONFIG (PERSISTED IN DB)
   // ==========================================
   const [smmConfig, setSmmConfig] = useState<SmmConfig>(getSavedSmmConfig);
   const [isCheckingBalance, setIsCheckingBalance] = useState(false);
+  const [storageDriver, setStorageDriver] = useState<BackendStorageDriver | undefined>(undefined);
+
+  const storageDriverLabel = (driver?: BackendStorageDriver): string => {
+    if (driver === 'postgres') return 'PostgreSQL';
+    if (driver === 'supabase') return 'Supabase';
+    if (driver === 'local') return 'servidor local';
+    return 'servidor';
+  };
+
+  // Hydrate full admin settings from database on mount
+  useEffect(() => {
+    let active = true;
+    fetchAdminSettingsFromServer().then((res) => {
+      if (!active) return;
+      if (res.requiresReauth) {
+        onRequireReauth?.();
+        return;
+      }
+      if (res.success && res.settings) {
+        if (res.storageDriver) setStorageDriver(res.storageDriver);
+        if (res.settings.smm) {
+          setSmmConfig((prev) => {
+            const merged: SmmConfig = {
+              ...prev,
+              ...res.settings!.smm,
+              apiUrl: res.settings!.smm.apiUrl || prev.apiUrl || 'https://upmidiass.net/api/v2',
+            };
+            saveSmmConfig(merged);
+            return merged;
+          });
+        }
+        if (res.settings.infinitepay) {
+          onUpdateInfinitePayConfig({
+            ...infinitePayConfig,
+            ...res.settings.infinitepay,
+          });
+        }
+        if (res.settings.whatsapp) {
+          onUpdateWhatsappConfig(res.settings.whatsapp);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleRefreshSmmBalance = async () => {
-    if (!smmConfig.apiUrl || !smmConfig.apiKey) {
-      showToast('Configure a URL e Chave API Up Mídias na aba de Configurações para consultar o saldo ao vivo.', 'info');
-      return;
-    }
-
     setIsCheckingBalance(true);
     try {
-      const res = await testSmmConnection(smmConfig.apiUrl, smmConfig.apiKey);
-      if (res.success && res.balance) {
-        const updated = {
+      const res = await testSmmConnection(
+        smmConfig.apiUrl?.trim() || undefined,
+        smmConfig.apiKey?.trim() || undefined
+      );
+      if (res.requiresReauth) {
+        onRequireReauth?.();
+        return;
+      }
+      if (res.success && res.balance !== undefined) {
+        const updated: SmmConfig = {
           ...smmConfig,
           balance: res.balance,
           currency: res.currency || 'BRL',
@@ -125,15 +191,85 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         showToast(`Não foi possível atualizar o saldo: ${res.error || 'Erro de conexão'}`, 'error');
       }
     } catch (err: any) {
-      showToast(`Erro ao consultar saldo: ${err.message}`, 'error');
+      showToast(`Erro ao consultar saldo: ${err?.message || 'falha inesperada'}`, 'error');
     } finally {
       setIsCheckingBalance(false);
     }
   };
 
-  const handleSaveSmmConfig = (newConfig: SmmConfig) => {
+  const handleSaveSmmConfig = async (newConfig: SmmConfig) => {
     setSmmConfig(newConfig);
     saveSmmConfig(newConfig);
+    const res = await saveAdminSettingsToServer({ smm: newConfig });
+    if (res.requiresReauth) {
+      onRequireReauth?.();
+      return;
+    }
+    if (res.success) {
+      if (res.storageDriver) setStorageDriver(res.storageDriver);
+      if (res.settings?.smm) {
+        const merged = { ...newConfig, ...res.settings.smm };
+        setSmmConfig(merged);
+        saveSmmConfig(merged);
+      }
+      showToast(
+        `Configurações da Up Mídias salvas no ${storageDriverLabel(res.storageDriver)}!`,
+        'success'
+      );
+    } else {
+      showToast(
+        `Salvo localmente, mas falhou ao gravar no banco: ${res.error || 'erro desconhecido'}`,
+        'error'
+      );
+    }
+  };
+
+  const handleSaveInfinitePayConfig = async (newConfig: InfinitePayConfig) => {
+    onUpdateInfinitePayConfig(newConfig);
+    const res = await saveAdminSettingsToServer({ infinitepay: newConfig });
+    if (res.requiresReauth) {
+      onRequireReauth?.();
+      return;
+    }
+    if (res.success) {
+      if (res.storageDriver) setStorageDriver(res.storageDriver);
+      if (res.settings?.infinitepay) {
+        onUpdateInfinitePayConfig({ ...newConfig, ...res.settings.infinitepay });
+      }
+      showToast(
+        `Configurações InfinitePay salvas no ${storageDriverLabel(res.storageDriver)}!`,
+        'success'
+      );
+    } else {
+      showToast(
+        `Salvo localmente, mas falhou ao gravar no banco: ${res.error || 'erro desconhecido'}`,
+        'error'
+      );
+    }
+  };
+
+  const handleSaveWhatsappConfig = async (newConfig: WhatsAppConfig) => {
+    onUpdateWhatsappConfig(newConfig);
+    const res = await saveAdminSettingsToServer({ whatsapp: newConfig });
+    if (res.requiresReauth) {
+      onRequireReauth?.();
+      return;
+    }
+    if (res.success) {
+      if (res.storageDriver) setStorageDriver(res.storageDriver);
+      if (res.settings?.whatsapp) {
+        onUpdateWhatsappConfig(res.settings.whatsapp);
+      }
+      showToast(
+        `WhatsApp de suporte salvo no ${storageDriverLabel(res.storageDriver)}!`,
+        'success'
+      );
+    } else {
+      showToast(
+        `Salvo localmente, mas falhou ao gravar no banco: ${res.error || 'erro desconhecido'}`,
+        'error'
+      );
+    }
   };
 
   // ==========================================
@@ -168,82 +304,105 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     try {
       const res = await sendOrderToSmm({
-        apiUrl: smmConfig.apiUrl,
-        apiKey: smmConfig.apiKey,
+        apiUrl: smmConfig.apiUrl?.trim() || undefined,
+        apiKey: smmConfig.apiKey?.trim() || undefined,
         service: pkgServiceId,
         link: formattedTarget.link,
         quantity: pedido.quantidade,
+        localOrderId: pedido.id,
+        orderSnapshot: { ...pedido, service_id: pkgServiceId },
       });
 
+      if (res.requiresReauth) {
+        onRequireReauth?.();
+        return;
+      }
+
       if (res.success && res.orderId) {
-        const updated = await updatePedido(
-          pedido.id,
-          {
-            service_id: pkgServiceId,
-            status_smm: 'Enviado',
-            order_id_fornecedor: res.orderId,
-            smm_order_status: 'In progress',
-            mensagem_erro: '',
-            smm_response_log: JSON.stringify(res.raw),
-          },
-          pedido
-        );
-        showToast(
-          `Pedido #${pedido.id} enviado para Up Mídias! Ordem #${res.orderId}`,
-          'success'
-        );
-        if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
-          setSelectedOrderForModal(
-            updated || {
-              ...selectedOrderForModal,
+        if (res.duplicatePrevented) {
+          showToast(
+            res.message ||
+              `Pedido #${pedido.id} já possui ordem #${res.orderId} na Up Mídias. Envio duplicado bloqueado.`,
+            'info'
+          );
+        } else {
+          showToast(
+            `Pedido #${pedido.id} enviado para Up Mídias! Ordem #${res.orderId}`,
+            'success'
+          );
+        }
+
+        const nextOrder: Pedido = res.pedido
+          ? res.pedido
+          : {
+              ...pedido,
+              service_id: pkgServiceId,
+              status_smm: 'Enviado',
+              smm_status: 'sent',
+              order_id_fornecedor: res.orderId,
+              smm_order_id: String(res.orderId),
+              smm_order_status: 'In progress',
+              mensagem_erro: undefined,
+              smm_error: undefined,
+              smm_response_log: JSON.stringify(res.raw),
+            };
+
+        if (!res.pedido) {
+          await updatePedido(
+            pedido.id,
+            {
               service_id: pkgServiceId,
               status_smm: 'Enviado',
               order_id_fornecedor: res.orderId,
               smm_order_status: 'In progress',
-              mensagem_erro: undefined,
+              mensagem_erro: '',
               smm_response_log: JSON.stringify(res.raw),
-            }
+            },
+            pedido
           );
+        }
+
+        if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
+          setSelectedOrderForModal(nextOrder);
         }
         await reloadPedidos();
       } else {
         const errorDetail = res.error || 'Erro retornado pela Up Mídias';
-        const updated = await updatePedido(
-          pedido.id,
-          {
-            service_id: pkgServiceId,
-            status_smm: 'Erro',
-            mensagem_erro: errorDetail,
-            smm_response_log: res.raw ? JSON.stringify(res.raw) : undefined,
-          },
-          pedido
-        );
+        const nextOrder: Pedido = res.pedido
+          ? res.pedido
+          : {
+              ...pedido,
+              service_id: pkgServiceId,
+              status_smm: 'Erro',
+              smm_status: 'failed',
+              mensagem_erro: errorDetail,
+              smm_error: errorDetail,
+              smm_response_log: res.raw ? JSON.stringify(res.raw) : pedido.smm_response_log,
+            };
+
+        if (!res.pedido) {
+          await updatePedido(
+            pedido.id,
+            {
+              service_id: pkgServiceId,
+              status_smm: 'Erro',
+              mensagem_erro: errorDetail,
+              smm_response_log: res.raw ? JSON.stringify(res.raw) : undefined,
+            },
+            pedido
+          );
+        }
+
         const financialNote =
           pedido.status_pagamento === 'Aprovado' ? ' (Pix mantido como Aprovado)' : '';
         showToast(`Falha na Up Mídias: ${errorDetail}${financialNote}`, 'error');
         if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
-          setSelectedOrderForModal(
-            updated || {
-              ...selectedOrderForModal,
-              service_id: pkgServiceId,
-              status_smm: 'Erro',
-              mensagem_erro: errorDetail,
-              smm_response_log: res.raw ? JSON.stringify(res.raw) : selectedOrderForModal.smm_response_log,
-            }
-          );
+          setSelectedOrderForModal(nextOrder);
         }
         await reloadPedidos();
       }
     } catch (err: any) {
       const errorDetail = err?.message || 'Erro inesperado ao comunicar com Up Mídias';
-      await updatePedido(
-        pedido.id,
-        {
-          status_smm: 'Erro',
-          mensagem_erro: errorDetail,
-        },
-        pedido
-      );
       showToast(`Erro ao reenviar: ${errorDetail}`, 'error');
       await reloadPedidos();
     } finally {
@@ -253,7 +412,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // 2. Check SMM order status in real time
   const handleCheckSmmStatus = async (pedido: Pedido) => {
-    if (!pedido.order_id_fornecedor) {
+    const providerOrderId = pedido.order_id_fornecedor || pedido.smm_order_id;
+    if (!providerOrderId) {
       showToast('Este pedido ainda não possui um ID de ordem gerado na Up Mídias.', 'error');
       return;
     }
@@ -261,14 +421,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsCheckingSmmId(pedido.id);
     try {
       const res = await checkSmmOrderStatus({
-        apiUrl: smmConfig.apiUrl,
-        apiKey: smmConfig.apiKey,
-        orderId: pedido.order_id_fornecedor,
+        apiUrl: smmConfig.apiUrl?.trim() || undefined,
+        apiKey: smmConfig.apiKey?.trim() || undefined,
+        orderId: providerOrderId,
         localOrderId: pedido.id,
       });
 
+      if (res.requiresReauth) {
+        onRequireReauth?.();
+        return;
+      }
+
       if (res.success) {
-        showToast(`Status Up Mídias atualizado: ${res.status_smm} (Ordem #${pedido.order_id_fornecedor})`, 'success');
+        showToast(
+          `Status Up Mídias atualizado: ${res.status_smm} (Ordem #${providerOrderId})`,
+          'success'
+        );
         if (selectedOrderForModal && selectedOrderForModal.id === pedido.id && res.order) {
           setSelectedOrderForModal(res.order);
         }
@@ -277,7 +445,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         showToast(`Erro na consulta SMM: ${res.error}`, 'error');
       }
     } catch (err: any) {
-      showToast(`Falha ao verificar status: ${err.message}`, 'error');
+      showToast(`Falha ao verificar status: ${err?.message || 'erro inesperado'}`, 'error');
     } finally {
       setIsCheckingSmmId(null);
     }
@@ -290,9 +458,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     try {
       const res = await syncAllSmmOrders({
-        apiUrl: smmConfig.apiUrl,
-        apiKey: smmConfig.apiKey,
+        apiUrl: smmConfig.apiUrl?.trim() || undefined,
+        apiKey: smmConfig.apiKey?.trim() || undefined,
       });
+
+      if (res.requiresReauth) {
+        onRequireReauth?.();
+        return;
+      }
 
       if (res.success) {
         showToast(`${res.totalUpdated || 0} pedidos sincronizados com o fornecedor SMM!`, 'success');
@@ -301,16 +474,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         showToast(`Erro ao sincronizar: ${res.error}`, 'error');
       }
     } catch (err: any) {
-      showToast(`Falha na sincronização SMM: ${err.message}`, 'error');
+      showToast(`Falha na sincronização SMM: ${err?.message || 'erro inesperado'}`, 'error');
     } finally {
       setIsSyncingAllSmm(false);
     }
   };
 
-  // 4. DEV simulation: Approve Pix payment independently from Up Mídias status
+  // 4. Approve Pix payment in DB first, then dispatch to Up Mídias independently
   const handleSimulatePixPaid = async (pedido: Pedido) => {
     setIsSimulatingPaidId(pedido.id);
-    showToast(`[DEV] Aprovando pagamento Pix para #${pedido.id}...`, 'info');
+    showToast(`Aprovando pagamento Pix para #${pedido.id}...`, 'info');
 
     const targetPkg = packages.find((p) => p.id === pedido.pacote_id);
     const pkgServiceId =
@@ -322,18 +495,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       `E3265812020261108${Math.floor(10000000 + Math.random() * 90000000)}`;
 
     try {
-      const res = await fetch('/api/infinitepay/verify-pix', {
+      const res = await fetch('/api/orders/approve', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...getAdminAuthHeaders(),
+        },
         body: JSON.stringify({
           orderId: pedido.id,
           pixEndToEndId,
           serviceId: pkgServiceId,
-          dispatchSmm: Boolean(smmConfig.enabled),
+          dispatchSmm: smmConfig.enabled !== false,
           smmConfig: {
-            apiUrl: smmConfig.apiUrl,
-            apiKey: smmConfig.apiKey,
-            enabled: Boolean(smmConfig.enabled),
+            apiUrl: smmConfig.apiUrl?.trim() || undefined,
+            apiKey: smmConfig.apiKey?.trim() || undefined,
+            enabled: smmConfig.enabled !== false,
           },
           order: {
             ...pedido,
@@ -343,6 +520,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
 
       const parsed = await safeParseJsonResponse(res);
+      if (parsed.status === 401) {
+        onRequireReauth?.();
+        return;
+      }
+
       if (!parsed.ok || !parsed.data?.success) {
         showToast(
           `Erro ao aprovar #${pedido.id}: ${parsed.data?.error || parsed.errorMessage}`,
@@ -352,6 +534,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       const data = parsed.data;
+      const serverOrder = (data.order || data.pedido) as Pedido | undefined;
       const nextSmmStatus: Pedido['status_smm'] =
         data.status_smm === 'Enviado' ||
         data.status_smm === 'Em progresso' ||
@@ -360,41 +543,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         data.status_smm === 'Parcial' ||
         data.status_smm === 'Erro'
           ? data.status_smm
-          : pedido.status_smm || 'Pendente';
+          : serverOrder?.status_smm || pedido.status_smm || 'Pendente';
 
-      const updates: Partial<Pedido> = {
-        service_id: pkgServiceId,
-        status_pagamento: 'Aprovado',
-        pix_end_to_end_id: data.pix_end_to_end_id || pixEndToEndId,
-        status_smm: nextSmmStatus,
-        order_id_fornecedor: data.order_id_fornecedor ?? pedido.order_id_fornecedor,
-        mensagem_erro:
-          nextSmmStatus === 'Enviado' ? '' : (data.mensagem_erro ?? pedido.mensagem_erro ?? ''),
-        smm_response_log: data.smm_response_log ?? pedido.smm_response_log,
-      };
-
-      const persisted = await updatePedido(pedido.id, updates, pedido);
+      const finalOrderId =
+        data.smm_order_id ||
+        data.order_id_fornecedor ||
+        serverOrder?.order_id_fornecedor ||
+        pedido.order_id_fornecedor;
+      const finalError =
+        data.smm_error || data.mensagem_erro || serverOrder?.mensagem_erro || '';
 
       if (selectedOrderForModal && selectedOrderForModal.id === pedido.id) {
         setSelectedOrderForModal(
-          persisted || {
+          serverOrder || {
             ...selectedOrderForModal,
-            ...updates,
-            mensagem_erro: updates.mensagem_erro || undefined,
+            service_id: pkgServiceId,
+            payment_status: 'approved',
+            status_pagamento: 'Aprovado',
+            pix_end_to_end_id: data.pix_end_to_end_id || pixEndToEndId,
+            status_smm: nextSmmStatus,
+            order_id_fornecedor: finalOrderId,
+            smm_order_id: finalOrderId ? String(finalOrderId) : undefined,
+            mensagem_erro: nextSmmStatus === 'Erro' ? finalError || undefined : undefined,
+            smm_error: nextSmmStatus === 'Erro' ? finalError || undefined : undefined,
+            smm_response_log: data.smm_response_log ?? pedido.smm_response_log,
           }
         );
       }
 
       await reloadPedidos();
 
-      if (nextSmmStatus === 'Enviado') {
+      if (data.duplicate_prevented && finalOrderId) {
         showToast(
-          `Pix Aprovado (#${pedido.id})! Ordem #${updates.order_id_fornecedor} enviada para Up Mídias.`,
+          `Pix Aprovado (#${pedido.id})! Ordem #${finalOrderId} já havia sido enviada (duplicidade evitada).`,
+          'info'
+        );
+      } else if (nextSmmStatus === 'Enviado' && finalOrderId) {
+        showToast(
+          `Pix Aprovado (#${pedido.id})! Ordem #${finalOrderId} enviada para Up Mídias.`,
           'success'
         );
       } else if (nextSmmStatus === 'Erro') {
         showToast(
-          `Pix Aprovado (#${pedido.id})! Porém a Up Mídias falhou: ${data.mensagem_erro || 'verifique o motivo no pedido'}.`,
+          `Pix Aprovado (#${pedido.id})! Porém a Up Mídias falhou: ${finalError || 'verifique o motivo no pedido'}.`,
           'error'
         );
       } else {
@@ -445,7 +636,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         activePackagesCount={activePackagesCount}
         totalPackagesCount={packages.length}
         pendingOrdersCount={pendingOrdersCount}
-        smmBalance={smmConfig.balance || '148.50'}
+        smmBalance={smmConfig.balance || '0.00'}
         smmCurrency={smmConfig.currency || 'BRL'}
         isCheckingBalance={isCheckingBalance}
         onRefreshBalance={handleRefreshSmmBalance}
@@ -460,7 +651,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         activePackagesCount={activePackagesCount}
         totalPackagesCount={packages.length}
         pendingOrdersCount={pendingOrdersCount}
-        smmBalance={smmConfig.balance || '148.50'}
+        smmBalance={smmConfig.balance || '0.00'}
         smmCurrency={smmConfig.currency || 'BRL'}
         isCheckingBalance={isCheckingBalance}
         onRefreshAll={() => {
@@ -518,17 +709,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           />
         )}
 
-        {/* SECTION 4: ⚙️ Configurações & Chaves (4 Blocks) */}
+        {/* SECTION 4: ⚙️ Configurações & Chaves */}
         {activeTab === 'settings' && (
           <SettingsSection
             smmConfig={smmConfig}
             onSaveSmmConfig={handleSaveSmmConfig}
             infinitePayConfig={infinitePayConfig}
-            onSaveInfinitePayConfig={onUpdateInfinitePayConfig}
+            onSaveInfinitePayConfig={handleSaveInfinitePayConfig}
+            whatsappConfig={whatsappConfig}
+            onSaveWhatsappConfig={handleSaveWhatsappConfig}
             supabaseConfig={supabaseConfig}
             onSaveSupabaseConfig={handleSaveSupabaseConfig}
             supabaseSqlSchema={SUPABASE_SQL_SCHEMA}
             initialSubTab={settingsSubTab}
+            storageDriver={storageDriver}
             onRequireReauth={onRequireReauth}
           />
         )}

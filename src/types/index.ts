@@ -38,6 +38,11 @@ export interface SmmConfig {
   lastTestedAt?: number;
 }
 
+export interface WhatsAppConfig {
+  number: string; // Formato internacional só dígitos, ex: 5541991945636
+  message: string; // Mensagem inicial pronta
+}
+
 export interface SupabaseConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
@@ -46,6 +51,15 @@ export interface SupabaseConfig {
 
 export type StatusPagamento = 'Pendente' | 'Aprovado' | 'Recusado';
 export type StatusSmm = 'Pendente' | 'Enviado' | 'Em progresso' | 'Concluído' | 'Cancelado' | 'Parcial' | 'Erro';
+export type CanonicalPaymentStatus = 'pending' | 'approved' | 'failed';
+export type CanonicalSmmStatus =
+  | 'pending'
+  | 'sent'
+  | 'in_progress'
+  | 'completed'
+  | 'partial'
+  | 'canceled'
+  | 'failed';
 
 export interface Pedido {
   id: string; // ex: INF-123456
@@ -59,6 +73,10 @@ export interface Pedido {
   valor: number;
   status_pagamento: StatusPagamento;
   status_smm: StatusSmm;
+  payment_status?: CanonicalPaymentStatus;
+  smm_status?: CanonicalSmmStatus;
+  smm_order_id?: string;
+  smm_error?: string;
   order_id_fornecedor?: string | number;
   smm_order_status?: string; // Status retornado pela API do SMM (ex: "In progress", "Completed", "Canceled", "Partial", "Pending")
   smm_start_count?: number | string; // Contagem inicial registrada no fornecedor

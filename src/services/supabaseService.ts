@@ -1,6 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { Pedido, SupabaseConfig } from '../types';
+import { Pedido, StatusPagamento, StatusSmm, SupabaseConfig } from '../types';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
+import { getAdminAuthHeaders } from './adminAuthService';
 
 export const SUPABASE_CONFIG_KEY = 'social_networks_supabase_config_v1';
 export const LOCAL_ORDERS_KEY = 'social_networks_pedidos_local_v1';
@@ -187,12 +188,45 @@ const INITIAL_DEMO_ORDERS: Pedido[] = [
   },
 ];
 
-// Helper to sanitize an order object
+function mapPaymentToUi(p: any): StatusPagamento {
+  const raw = String(p?.payment_status ?? p?.status_pagamento ?? '').trim().toLowerCase();
+  if (raw === 'approved' || raw === 'aprovado' || raw === 'paid') return 'Aprovado';
+  if (raw === 'failed' || raw === 'recusado' || raw === 'canceled' || raw === 'cancelled') {
+    return 'Recusado';
+  }
+  return 'Pendente';
+}
+
+function mapSmmToUi(p: any): StatusSmm {
+  const raw = String(p?.smm_status ?? p?.status_smm ?? '').trim().toLowerCase();
+  if (raw === 'completed' || raw === 'concluído' || raw === 'concluido') return 'Concluído';
+  if (raw === 'in_progress' || raw === 'in progress' || raw === 'em progresso') return 'Em progresso';
+  if (raw === 'sent' || raw === 'enviado') return 'Enviado';
+  if (raw === 'partial' || raw === 'parcial') return 'Parcial';
+  if (raw === 'canceled' || raw === 'cancelled' || raw === 'cancelado') return 'Cancelado';
+  if (raw === 'failed' || raw === 'erro' || raw === 'error') return 'Erro';
+  return 'Pendente';
+}
+
+// Helper to sanitize an order object (supports both canonical DB fields & legacy Portuguese fields)
 export function sanitizeOrder(p: any): Pedido {
+  const rawError = p?.smm_error !== undefined ? p.smm_error : p?.mensagem_erro;
   const cleanedError =
-    typeof p?.mensagem_erro === 'string' && p.mensagem_erro.trim().length > 0
-      ? p.mensagem_erro.trim()
+    typeof rawError === 'string' && rawError.trim().length > 0
+      ? rawError.trim()
       : undefined;
+
+  const rawSmmId =
+    p?.smm_order_id !== undefined && p.smm_order_id !== null
+      ? p.smm_order_id
+      : p?.order_id_fornecedor;
+  const cleanedSmmId =
+    rawSmmId !== undefined && rawSmmId !== null && String(rawSmmId).trim() !== ''
+      ? String(rawSmmId).trim()
+      : undefined;
+
+  const statusPagamento = mapPaymentToUi(p);
+  const statusSmm = mapSmmToUi(p);
 
   return {
     id: String(p?.id || `INF-${Math.floor(100000 + Math.random() * 900000)}`),
@@ -207,9 +241,31 @@ export function sanitizeOrder(p: any): Pedido {
     service_id: p?.service_id !== undefined && p?.service_id !== null && String(p.service_id).trim() !== ''
       ? String(p.service_id).trim()
       : undefined,
-    status_pagamento: (p?.status_pagamento === 'Aprovado' || p?.status_pagamento === 'Recusado') ? p.status_pagamento : 'Pendente',
-    status_smm: ['Pendente', 'Enviado', 'Em progresso', 'Concluído', 'Cancelado', 'Parcial', 'Erro'].includes(p?.status_smm) ? p.status_smm : 'Pendente',
-    order_id_fornecedor: p?.order_id_fornecedor,
+    status_pagamento: statusPagamento,
+    status_smm: statusSmm,
+    payment_status:
+      statusPagamento === 'Aprovado'
+        ? 'approved'
+        : statusPagamento === 'Recusado'
+        ? 'failed'
+        : 'pending',
+    smm_status:
+      statusSmm === 'Concluído'
+        ? 'completed'
+        : statusSmm === 'Em progresso'
+        ? 'in_progress'
+        : statusSmm === 'Enviado'
+        ? 'sent'
+        : statusSmm === 'Parcial'
+        ? 'partial'
+        : statusSmm === 'Cancelado'
+        ? 'canceled'
+        : statusSmm === 'Erro'
+        ? 'failed'
+        : 'pending',
+    smm_order_id: cleanedSmmId,
+    smm_error: cleanedError,
+    order_id_fornecedor: cleanedSmmId,
     smm_order_status: p?.smm_order_status ? String(p.smm_order_status) : undefined,
     smm_start_count: p?.smm_start_count !== undefined ? p.smm_start_count : undefined,
     smm_remains: p?.smm_remains !== undefined ? p.smm_remains : undefined,
@@ -250,8 +306,32 @@ function setLocalOrders(orders: Pedido[]): void {
   }
 }
 
-// Fetch all orders (Supabase -> Server API -> Local Storage fallback)
+// Fetch all orders (Server DB API /api/orders -> optional client Supabase -> Local Storage cache)
 export async function fetchPedidos(): Promise<Pedido[]> {
+  // 1. Primary: database-backed Serverless Function / Express API (/api/orders)
+  try {
+    const res = await fetch('/api/orders', {
+      headers: {
+        Accept: 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+    });
+    const parsed = await safeParseJsonResponse(res);
+    if (parsed.ok && parsed.data?.success && Array.isArray(parsed.data.orders ?? parsed.data.pedidos)) {
+      const serverList = (parsed.data.orders ?? parsed.data.pedidos) as any[];
+      const driver = parsed.data.storageDriver;
+      // When backed by real Postgres/Supabase or containing records, trust server DB as source of truth
+      if (driver === 'postgres' || driver === 'supabase' || serverList.length > 0) {
+        const sanitized = serverList.map(sanitizeOrder);
+        setLocalOrders(sanitized);
+        return sanitized;
+      }
+    }
+  } catch {
+    // ignore and check client Supabase / local cache
+  }
+
+  // 2. Optional client-side Supabase fallback (when configured manually in ADM)
   const client = getSupabaseClient();
   if (client) {
     try {
@@ -266,61 +346,48 @@ export async function fetchPedidos(): Promise<Pedido[]> {
         return sanitized;
       }
     } catch (err) {
-      console.warn('Erro ao consultar Supabase, usando fallback:', err);
+      console.warn('Erro ao consultar Supabase, usando cache local:', err);
     }
-  }
-
-  // Fallback to Express backend server (guarded with safe JSON parse for Vercel)
-  try {
-    const res = await fetch('/api/pedidos');
-    const parsed = await safeParseJsonResponse(res);
-    if (parsed.ok && parsed.data?.pedidos && Array.isArray(parsed.data.pedidos) && parsed.data.pedidos.length > 0) {
-      const sanitized = (parsed.data.pedidos as any[]).map(sanitizeOrder);
-      setLocalOrders(sanitized);
-      return sanitized;
-    }
-  } catch {
-    // ignore
   }
 
   return getLocalOrders();
 }
 
-// Save a new order
+// Save a new order (local cache + /api/orders DB + optional client Supabase)
 export async function savePedido(pedido: Pedido): Promise<Pedido> {
-  // 1. Update local storage immediately for responsive UI
+  const normalized = sanitizeOrder(pedido);
   const current = getLocalOrders();
-  const exists = current.findIndex((p) => p.id === pedido.id);
-  let updated: Pedido[];
-  if (exists >= 0) {
-    updated = current.map((p) => (p.id === pedido.id ? pedido : p));
-  } else {
-    updated = [pedido, ...current];
-  }
+  const exists = current.findIndex((p) => p.id === normalized.id);
+  const updated =
+    exists >= 0
+      ? current.map((p) => (p.id === normalized.id ? normalized : p))
+      : [normalized, ...current];
   setLocalOrders(updated);
 
-  // 2. Persist to Express backend
   try {
-    await fetch('/api/pedidos', {
+    await fetch('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(pedido),
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+      body: JSON.stringify(normalized),
     });
   } catch {
-    // ignore
+    // ignore network failure (local cache already stored)
   }
 
-  // 3. Persist to Supabase if enabled
   const client = getSupabaseClient();
   if (client) {
     try {
-      await client.from('pedidos').upsert([pedido]);
+      await client.from('pedidos').upsert([normalized]);
     } catch (err) {
       console.warn('Erro ao salvar no Supabase:', err);
     }
   }
 
-  return pedido;
+  return normalized;
 }
 
 // Update existing order (status, logs, etc.) with optional fallback upsert
@@ -344,13 +411,20 @@ export async function updatePedido(
   }
 
   try {
-    await fetch(`/api/pedidos/${encodeURIComponent(id)}`, {
+    await fetch(`/api/orders/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updates),
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+      body: JSON.stringify({
+        ...updates,
+        ...(fallbackOrder ? { fallbackOrder } : {}),
+      }),
     });
   } catch {
-    // ignore (expected on static/serverless hosting without stateful /api/pedidos)
+    // ignore
   }
 
   const client = getSupabaseClient();

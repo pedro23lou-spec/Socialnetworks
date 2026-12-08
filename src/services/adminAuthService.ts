@@ -1,4 +1,5 @@
 import { getSupabaseClient } from './supabaseService';
+import { safeParseJsonResponse } from '../utils/safeFetchJson';
 
 const ADMIN_CREDENTIALS_STORAGE_KEY = 'social_networks_admin_credentials_v1';
 const PBKDF2_ITERATIONS = 100_000;
@@ -23,7 +24,7 @@ export interface AdminCredentialInfo {
   username: string;
   isCustom: boolean;
   updatedAt: string | null;
-  storageSource: 'server' | 'supabase' | 'local' | 'default';
+  storageSource: 'postgres' | 'server' | 'supabase' | 'local' | 'default';
   envManaged?: boolean;
 }
 
@@ -32,6 +33,12 @@ let inMemoryAdminBearerToken: string | null = null;
 
 export function hasInMemoryServerToken(): boolean {
   return Boolean(inMemoryAdminBearerToken);
+}
+
+export function getAdminAuthHeaders(): Record<string, string> {
+  return inMemoryAdminBearerToken
+    ? { Authorization: `Bearer ${inMemoryAdminBearerToken}` }
+    : {};
 }
 
 export function clearInMemoryServerToken(): void {
@@ -233,29 +240,31 @@ export async function verifyAdminLogin(
     return { success: false, error: 'Informe o usuário e a senha para entrar.' };
   }
 
-  // 1. Try server-side scrypt verification when Express API is reachable
+  // 1. Server-side verification (/api/admin/login on Vercel Serverless & Express)
   try {
     const res = await fetch('/api/admin/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ username: cleanUser, password: cleanPass }),
     });
 
-    if (isJsonResponse(res)) {
-      const data = await res.json();
-      if (res.ok && data.success) {
-        if (typeof data.token === 'string' && data.token.length > 0) {
-          inMemoryAdminBearerToken = data.token;
+    const parsed = await safeParseJsonResponse(res);
+    if (parsed.isJson && parsed.data) {
+      if (parsed.ok && parsed.data.success) {
+        if (typeof parsed.data.token === 'string' && parsed.data.token.length > 0) {
+          inMemoryAdminBearerToken = parsed.data.token;
         }
-        return { success: true, username: data.username || cleanUser };
+        return { success: true, username: parsed.data.username || cleanUser };
       }
       return {
         success: false,
-        error: data.error || 'Usuário ou senha/PIN incorretos. Verifique suas credenciais de administrador.',
+        error:
+          parsed.data.error ||
+          'Usuário ou senha/PIN incorretos. Verifique suas credenciais de administrador.',
       };
     }
   } catch {
-    // Static hosting (no Express backend) — fall through to client-side salted PBKDF2 check
+    // Offline fallback — fall through to client-side salted PBKDF2 check
   }
 
   // 2. Static SPA fallback: check Supabase (if enabled) -> localStorage -> initial fallback hash
@@ -301,20 +310,27 @@ export async function getAdminCredentialInfo(): Promise<AdminCredentialInfo> {
       const res = await fetch('/api/admin/credentials', {
         method: 'GET',
         headers: {
+          Accept: 'application/json',
           Authorization: `Bearer ${inMemoryAdminBearerToken}`,
         },
       });
-      if (isJsonResponse(res) && res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          return {
-            username: data.username || INITIAL_FALLBACK_USERNAME,
-            isCustom: Boolean(data.isCustom),
-            updatedAt: data.updatedAt || null,
-            storageSource: data.isCustom ? 'server' : 'default',
-            envManaged: Boolean(data.envManaged),
-          };
-        }
+      const parsed = await safeParseJsonResponse(res);
+      if (parsed.ok && parsed.data?.success) {
+        const driver = parsed.data.storageDriver;
+        const source: AdminCredentialInfo['storageSource'] = !parsed.data.isCustom
+          ? 'default'
+          : driver === 'postgres'
+          ? 'postgres'
+          : driver === 'supabase'
+          ? 'supabase'
+          : 'server';
+        return {
+          username: parsed.data.username || INITIAL_FALLBACK_USERNAME,
+          isCustom: Boolean(parsed.data.isCustom),
+          updatedAt: parsed.data.updatedAt || null,
+          storageSource: source,
+          envManaged: Boolean(parsed.data.envManaged),
+        };
       }
     } catch {
       // fall through
@@ -377,13 +393,15 @@ export async function saveAdminCredentials(params: {
   const cleanPass = params.newPassword.trim();
   const updatedAt = new Date().toISOString();
 
-  // 1. Try saving on the Express backend first (when running full-stack)
+  // 1. Save on the backend database first (/api/admin/credentials)
   let serverSaved = false;
+  let serverDriver: string | undefined;
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (inMemoryAdminBearerToken) {
-      headers.Authorization = `Bearer ${inMemoryAdminBearerToken}`;
-    }
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...getAdminAuthHeaders(),
+    };
 
     const res = await fetch('/api/admin/credentials', {
       method: 'POST',
@@ -395,30 +413,34 @@ export async function saveAdminCredentials(params: {
       }),
     });
 
-    if (isJsonResponse(res)) {
-      const data = await res.json();
-      if (res.status === 401) {
+    const parsed = await safeParseJsonResponse(res);
+    if (parsed.isJson && parsed.data) {
+      if (parsed.status === 401) {
         return {
           success: false,
           requiresReauth: true,
           error:
-            data.error ||
+            parsed.data.error ||
             'Sua sessão foi recarregada. Faça login novamente em /adm para confirmar a alteração de credenciais.',
         };
       }
-      if (!res.ok || !data.success) {
+      if (!parsed.ok || !parsed.data.success) {
         return {
           success: false,
-          error: data.error || 'Não foi possível atualizar as credenciais no servidor.',
+          error: parsed.data.error || 'Não foi possível atualizar as credenciais no banco de dados.',
         };
       }
+      if (typeof parsed.data.token === 'string' && parsed.data.token.length > 0) {
+        inMemoryAdminBearerToken = parsed.data.token;
+      }
       serverSaved = true;
+      serverDriver = parsed.data.storageDriver;
     }
   } catch {
-    // Static SPA mode (e.g. Vercel) — continue saving hashed credentials locally & to Supabase
+    // Offline fallback — continue saving hashed credentials locally & to Supabase
   }
 
-  // 2. Always persist salted PBKDF2-SHA256 hash to localStorage & Supabase (if enabled)
+  // 2. Also keep client PBKDF2 hash cache in sync (if offline/Supabase client mode is active)
   const salt = generateRandomSaltHex(16);
   const hash = await derivePbkdf2Hex(cleanPass, salt, PBKDF2_ITERATIONS);
   const record: StoredAdminCredential = {
@@ -434,14 +456,18 @@ export async function saveAdminCredentials(params: {
   const savedToSupabase = await saveSupabaseCredential(record);
 
   const storageSource: AdminCredentialInfo['storageSource'] = serverSaved
-    ? 'server'
+    ? serverDriver === 'postgres'
+      ? 'postgres'
+      : serverDriver === 'supabase'
+      ? 'supabase'
+      : 'server'
     : savedToSupabase
     ? 'supabase'
     : 'local';
 
   return {
     success: true,
-    savedToSupabase,
+    savedToSupabase: savedToSupabase || serverDriver === 'supabase',
     info: {
       username: cleanUser,
       isCustom: true,

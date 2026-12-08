@@ -13,7 +13,15 @@ const AUTO_HIDE_AFTER_MS = 5500;
 const TOUCH_PEEK_MS = 4000;
 const HOVER_CLOSE_DELAY_MS = 180;
 
-export const WhatsAppFloatingButton: React.FC = () => {
+export interface WhatsAppFloatingButtonProps {
+  phoneNumber?: string;
+  defaultMessage?: string;
+}
+
+export const WhatsAppFloatingButton: React.FC<WhatsAppFloatingButtonProps> = ({
+  phoneNumber,
+  defaultMessage,
+}) => {
   const [showInitialBubble, setShowInitialBubble] = useState(false);
   const [isHoveredOrFocused, setIsHoveredOrFocused] = useState(false);
   const [showTouchPeek, setShowTouchPeek] = useState(false);
@@ -64,8 +72,17 @@ export const WhatsAppFloatingButton: React.FC = () => {
     }
   };
 
+  const sanitizedDigits = String(phoneNumber || '').replace(/\D/g, '');
+  const activeNumber = sanitizedDigits.length >= 10 && sanitizedDigits.length <= 15
+    ? sanitizedDigits
+    : WHATSAPP_NUMBER;
+  const activeMessage =
+    typeof defaultMessage === 'string' && defaultMessage.trim()
+      ? defaultMessage.trim()
+      : WHATSAPP_MESSAGE;
+
   const isBubbleVisible = showInitialBubble || isHoveredOrFocused || showTouchPeek;
-  const whatsappUrl = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(WHATSAPP_MESSAGE)}`;
+  const whatsappUrl = `https://wa.me/${activeNumber}?text=${encodeURIComponent(activeMessage)}`;
 
   return (
     <div
