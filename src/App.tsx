@@ -3,7 +3,6 @@ import { PackageItem, PackageCategory, InfinitePayConfig } from './types';
 import { DEFAULT_PACKAGES } from './data/defaultPackages';
 import { ToastProvider, useToast } from './components/Toast';
 import { Header } from './components/Header';
-import { HeroSection } from './components/HeroSection';
 import { PackageShowcase } from './components/PackageShowcase';
 import { CheckoutModal } from './components/CheckoutModal';
 import { SocialProofAndTrust } from './components/SocialProofAndTrust';
@@ -257,8 +256,11 @@ function MainApp() {
   return (
     <div className="min-h-screen bg-[#090D16] text-slate-100 flex flex-col font-sans selection:bg-purple-500/30 selection:text-purple-200">
       
-      {/* Global Header (100% limpo, sem botões de ADM) */}
-      <Header onGoHome={handleGoToStore} />
+      {/* Global Header (enxuto, sem botões de ADM) */}
+      <Header
+        onGoHome={handleGoToStore}
+        showNavLinks={!isAdminRoute && !isSuccessRoute}
+      />
 
       {/* Main Content Area */}
       <main className="flex-1">
@@ -274,15 +276,9 @@ function MainApp() {
             onGoToStore={handleGoToStore}
           />
         ) : (
-          /* ================= VISÃO DO CLIENTE (LANDING PAGE 100% LIMPA) ================= */
-          <div className="animate-in fade-in duration-300">
-            {/* Hero Section */}
-            <HeroSection
-              selectedCategory={selectedCategory}
-              onSelectCategory={setSelectedCategory}
-            />
-
-            {/* Vitrine de Pacotes Dinâmicos (Sem botões ADM) */}
+          /* ================= VISÃO DO CLIENTE (DIRETO AOS PACOTES) ================= */
+          <div className="animate-in fade-in duration-200">
+            {/* Filtro único + Vitrine de Pacotes logo na abertura */}
             <PackageShowcase
               packages={packages}
               selectedCategory={selectedCategory}
@@ -291,10 +287,10 @@ function MainApp() {
               onResetFilters={() => setSelectedCategory('all')}
             />
 
-            {/* Prova Social, Estatísticas & Selos de Segurança */}
+            {/* Garantia, reposição, segurança e avaliações na parte inferior */}
             <SocialProofAndTrust />
 
-            {/* FAQ Accordion */}
+            {/* Dúvidas frequentes (FAQ) */}
             <FaqSection />
           </div>
         )}

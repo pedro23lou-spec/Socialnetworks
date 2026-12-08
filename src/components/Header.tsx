@@ -3,74 +3,81 @@ import { ShieldCheck, Zap } from 'lucide-react';
 
 interface HeaderProps {
   onGoHome: () => void;
+  showNavLinks?: boolean;
 }
 
-export const Header: React.FC<HeaderProps> = ({ onGoHome }) => {
+export const Header: React.FC<HeaderProps> = ({ onGoHome, showNavLinks = true }) => {
   return (
-    <header className="sticky top-0 z-40 w-full bg-[#090D16]/90 backdrop-blur-md border-b border-slate-800/80 transition-colors">
+    <header className="sticky top-0 z-40 w-full bg-[#090D16]/95 backdrop-blur-md border-b border-slate-800/80">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16 sm:h-20 gap-3">
-          
-          {/* Logo & Brand Zone */}
-          <div className="flex items-center gap-3">
-            <button
-              onClick={onGoHome}
-              className="flex items-center gap-2.5 group text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded-lg p-1 -m-1 cursor-pointer"
+        <div className="flex items-center justify-between gap-6 sm:gap-8 h-14 sm:h-16">
+          {/* Zone 1: Single-line brand wordmark */}
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="flex items-center gap-2.5 text-left rounded-lg p-1 -m-1 cursor-pointer whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 group"
+          >
+            <span className="flex items-center justify-center w-8 h-8 rounded-lg bg-gradient-to-tr from-purple-600 via-indigo-600 to-purple-400 p-[1.5px] transition-transform duration-150 group-hover:scale-105 shrink-0">
+              <span className="w-full h-full bg-[#0A0E1A] rounded-[6px] flex items-center justify-center">
+                <Zap className="w-4 h-4 text-purple-400 fill-purple-400/20" />
+              </span>
+            </span>
+            <span className="text-base sm:text-lg font-extrabold tracking-tight text-white whitespace-nowrap">
+              Social{' '}
+              <span className="bg-gradient-to-r from-purple-400 to-indigo-300 bg-clip-text text-transparent">
+                Networks
+              </span>
+            </span>
+          </button>
+
+          {/* Zone 2: Concise single-line navigation links */}
+          {showNavLinks && (
+            <nav
+              aria-label="Navegação principal"
+              className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-400"
             >
-              <div className="relative flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-purple-600 via-indigo-600 to-cyan-400 p-[1.5px] shadow-lg shadow-purple-950/40 group-hover:scale-105 transition-transform">
-                <div className="w-full h-full bg-[#0A0E1A] rounded-[10px] flex items-center justify-center">
-                  <Zap className="w-5 h-5 text-purple-400 fill-purple-400/20" />
-                </div>
-              </div>
-              <div>
-                <span className="text-base sm:text-lg font-extrabold tracking-tight text-white flex items-center gap-1.5 font-sans">
-                  Social <span className="bg-gradient-to-r from-purple-400 via-indigo-300 to-cyan-400 bg-clip-text text-transparent">Networks</span>
-                </span>
-                <span className="hidden sm:block text-[11px] text-slate-400 font-medium leading-none tracking-wide">
-                  Engajamento Real & Rápido
-                </span>
-              </div>
-            </button>
-          </div>
+              <a
+                href="#pacotes"
+                className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                Pacotes
+              </a>
+              <a
+                href="#garantia"
+                className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                Garantia
+              </a>
+              <a
+                href="#faq"
+                className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                Dúvidas
+              </a>
+            </nav>
+          )}
 
-          {/* Status Indicator (Required: ● Sistema Online - Entregas Automáticas) */}
-          <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/80 border border-slate-800/80 text-xs">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-            </span>
-            <span className="text-slate-300 font-medium">
-              Sistema Online <span className="text-slate-600">·</span> <span className="text-emerald-400">Entregas Automáticas</span>
-            </span>
-          </div>
-
-          {/* Action Zone: Customer Trust Badge Only (100% clean public header) */}
-          <div className="flex items-center gap-2 sm:gap-3">
-            <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/90 border border-slate-800 text-xs font-semibold text-slate-300 shadow-sm">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Pix 24h · 100% Seguro</span>
+          {/* Zone 3: Single discrete trust line (desktop/tablet) + compact Dúvidas link on mobile */}
+          <div className="flex items-center shrink-0">
+            <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-300 whitespace-nowrap shrink-0">
+              <ShieldCheck className="w-4 h-4 text-purple-400 shrink-0" />
+              <span>Sem senha</span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span>Pix 24h</span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span>Entrega automática</span>
             </div>
-          </div>
 
-        </div>
-
-        {/* Mobile Status Bar below Header on tiny screens */}
-        <div className="md:hidden flex items-center justify-between py-1.5 px-1 border-t border-slate-800/40 text-[11px] text-slate-400">
-          <div className="flex items-center gap-1.5">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-            </span>
-            <span>Sistema Online</span>
-            <span className="text-slate-600">·</span>
-            <span className="text-emerald-400">Entregas Automáticas</span>
-          </div>
-          <div className="flex items-center gap-1 text-slate-400">
-            <ShieldCheck className="w-3 h-3 text-purple-400" />
-            <span>Sem senha · Pix 24h</span>
+            {showNavLinks && (
+              <a
+                href="#faq"
+                className="sm:hidden text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 py-2 px-1"
+              >
+                Dúvidas
+              </a>
+            )}
           </div>
         </div>
-
       </div>
     </header>
   );

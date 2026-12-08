@@ -1,7 +1,7 @@
 import React from 'react';
 import { PackageItem, PackageCategory } from '../types';
 import { PackageCard } from './PackageCard';
-import { Sparkles, Layers, SlidersHorizontal, PlusCircle, Users, Heart, Eye } from 'lucide-react';
+import { SlidersHorizontal, Users, Heart, Eye, ShieldCheck } from 'lucide-react';
 
 interface PackageShowcaseProps {
   packages: PackageItem[];
@@ -21,130 +21,139 @@ export const PackageShowcase: React.FC<PackageShowcaseProps> = ({
   // Only display active packages in the customer store
   const activePackages = packages.filter((pkg) => pkg.active);
 
+  const countByCategory = {
+    all: activePackages.length,
+    seguidores: activePackages.filter((p) => p.category === 'seguidores').length,
+    curtidas: activePackages.filter((p) => p.category === 'curtidas').length,
+    views: activePackages.filter((p) => p.category === 'views').length,
+  };
+
   // Filter by category: seguidores, curtidas, views
-  const filteredPackages = activePackages.filter((pkg) => {
-    return selectedCategory === 'all' || pkg.category === selectedCategory;
-  });
+  const filteredPackages = activePackages.filter(
+    (pkg) => selectedCategory === 'all' || pkg.category === selectedCategory
+  );
+
+  const filterTabs: {
+    id: PackageCategory | 'all';
+    label: string;
+    count: number;
+    icon?: React.ReactNode;
+  }[] = [
+    { id: 'all', label: 'Todos', count: countByCategory.all },
+    {
+      id: 'seguidores',
+      label: 'Seguidores',
+      count: countByCategory.seguidores,
+      icon: <Users className="w-3.5 h-3.5 shrink-0" />,
+    },
+    {
+      id: 'curtidas',
+      label: 'Curtidas',
+      count: countByCategory.curtidas,
+      icon: <Heart className="w-3.5 h-3.5 shrink-0" />,
+    },
+    {
+      id: 'views',
+      label: 'Views',
+      count: countByCategory.views,
+      icon: <Eye className="w-3.5 h-3.5 shrink-0" />,
+    },
+  ];
 
   return (
-    <section id="pacotes" className="py-8 sm:py-14 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      
-      {/* Section Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-purple-400 mb-1.5">
-            <Layers className="w-4 h-4" />
-            <span>Vitrine de Pacotes Dinâmicos</span>
+    <section
+      id="pacotes"
+      className="relative pt-4 pb-12 sm:pt-7 sm:pb-16 overflow-x-clip"
+    >
+      {/* Subtle purple ambient glow keeping dark storefront identity */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[640px] h-[220px] bg-purple-600/12 blur-[110px] rounded-full -z-10"
+      />
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        {/* Single discrete trust line on small mobile screens (shown in Header on sm+) */}
+        <div className="sm:hidden flex items-center gap-1.5 text-[11px] text-slate-400 mb-3 whitespace-nowrap overflow-x-auto no-scrollbar">
+          <ShieldCheck className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+          <span>Sem senha</span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
+          <span>Pix 24h</span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
+          <span>Entrega automática</span>
+        </div>
+
+        {/* Compact Top Bar: Single H1 + Single Category Filter Group */}
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5 mb-5 sm:mb-6">
+          <h1 className="text-xl sm:text-2xl lg:text-[26px] font-extrabold tracking-tight text-white text-balance">
+            Alavanque suas{' '}
+            <span className="bg-gradient-to-r from-purple-400 to-indigo-300 bg-clip-text text-transparent">
+              Redes Sociais
+            </span>
+          </h1>
+
+          <div
+            role="tablist"
+            aria-label="Filtrar pacotes por categoria"
+            className="flex items-center gap-1 p-1 rounded-xl bg-[#0E1322] border border-slate-800/90 overflow-x-auto no-scrollbar max-w-full self-start lg:self-auto"
+          >
+            {filterTabs.map((tab) => {
+              const isActive = selectedCategory === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => onSelectCategory(tab.id)}
+                  className={`min-h-[40px] px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors duration-150 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
+                    isActive
+                      ? 'bg-purple-600 text-white shadow-sm shadow-purple-950/50'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  <span
+                    className={`text-[11px] font-mono tabular-nums ${
+                      isActive ? 'text-purple-200' : 'text-slate-500'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            Escolha seu Pacote de Engajamento
-          </h2>
-          <p className="text-sm text-slate-400 mt-1">
-            Entrega expressa iniciada automaticamente após o Pix. Sem enrolação.
-          </p>
         </div>
 
-        {/* Counter of active packages */}
-        <div className="flex items-center gap-2 self-start sm:self-auto text-xs font-medium text-slate-400 bg-slate-900/80 px-3.5 py-2 rounded-xl border border-slate-800">
-          <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-          <span>
-            <strong className="text-white font-mono">{filteredPackages.length}</strong> {filteredPackages.length === 1 ? 'pacote disponível' : 'pacotes disponíveis'}
-          </span>
-        </div>
-      </div>
-
-      {/* Category quick pill tabs in showcase */}
-      <div className="flex flex-wrap items-center gap-2 mb-8">
-        <button
-          onClick={() => onSelectCategory('all')}
-          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-            selectedCategory === 'all'
-              ? 'bg-white text-slate-950 shadow-md'
-              : 'bg-slate-900/80 text-slate-400 hover:text-white border border-slate-800'
-          }`}
-        >
-          <span>Todos</span>
-          <span className="font-mono text-[11px] opacity-70">
-            ({activePackages.length})
-          </span>
-        </button>
-
-        <button
-          onClick={() => onSelectCategory('seguidores')}
-          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-            selectedCategory === 'seguidores'
-              ? 'bg-purple-600 text-white shadow-md shadow-purple-900/40'
-              : 'bg-slate-900/80 text-slate-400 hover:text-white border border-slate-800'
-          }`}
-        >
-          <Users className="w-3.5 h-3.5 text-purple-300" />
-          <span>Seguidores</span>
-          <span className="font-mono text-[11px] opacity-70">
-            ({activePackages.filter((p) => p.category === 'seguidores').length})
-          </span>
-        </button>
-
-        <button
-          onClick={() => onSelectCategory('curtidas')}
-          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-            selectedCategory === 'curtidas'
-              ? 'bg-pink-600 text-white shadow-md shadow-pink-900/40'
-              : 'bg-slate-900/80 text-slate-400 hover:text-white border border-slate-800'
-          }`}
-        >
-          <Heart className="w-3.5 h-3.5 text-pink-300 fill-current" />
-          <span>Curtidas</span>
-          <span className="font-mono text-[11px] opacity-70">
-            ({activePackages.filter((p) => p.category === 'curtidas').length})
-          </span>
-        </button>
-
-        <button
-          onClick={() => onSelectCategory('views')}
-          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-            selectedCategory === 'views'
-              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-900/40'
-              : 'bg-slate-900/80 text-slate-400 hover:text-white border border-slate-800'
-          }`}
-        >
-          <Eye className="w-3.5 h-3.5 text-cyan-300" />
-          <span>Views</span>
-          <span className="font-mono text-[11px] opacity-70">
-            ({activePackages.filter((p) => p.category === 'views').length})
-          </span>
-        </button>
-      </div>
-
-      {/* Grid of Packages */}
-      {filteredPackages.length > 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
-          {filteredPackages.map((pkg) => (
-            <PackageCard key={pkg.id} packageItem={pkg} onBuy={onBuyPackage} />
-          ))}
-        </div>
-      ) : (
-        /* Empty State */
-        <div className="flex flex-col items-center justify-center p-8 sm:p-12 text-center rounded-2xl bg-slate-900/50 border border-slate-800">
-          <div className="w-14 h-14 rounded-2xl bg-slate-800/80 flex items-center justify-center text-slate-400 mb-4">
-            <SlidersHorizontal className="w-7 h-7" />
+        {/* Direct Package Grid */}
+        {filteredPackages.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {filteredPackages.map((pkg) => (
+              <PackageCard key={pkg.id} packageItem={pkg} onBuy={onBuyPackage} />
+            ))}
           </div>
-          <h3 className="text-lg font-bold text-white mb-2">
-            Nenhum pacote encontrado para esta categoria
-          </h3>
-          <p className="text-sm text-slate-400 max-w-md mb-6 leading-relaxed">
-            Experimente visualizar todas as opções disponíveis ou selecionar outra categoria no menu acima.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-3">
+        ) : (
+          <div className="flex flex-col items-center justify-center p-8 sm:p-12 text-center rounded-xl bg-[#0F1424] border border-slate-800">
+            <div className="w-12 h-12 rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-400 mb-3.5">
+              <SlidersHorizontal className="w-6 h-6" />
+            </div>
+            <h2 className="text-base font-bold text-white mb-1.5">
+              Nenhum pacote disponível nesta categoria
+            </h2>
+            <p className="text-sm text-slate-400 max-w-md mb-5">
+              Veja todas as opções ativas ou escolha outra categoria acima.
+            </p>
             <button
+              type="button"
               onClick={onResetFilters}
-              className="px-5 py-2.5 text-sm font-bold text-white bg-purple-600 hover:bg-purple-500 rounded-xl transition-colors shadow-lg shadow-purple-900/30"
+              className="px-4 py-2.5 text-sm font-semibold text-white bg-purple-600 hover:bg-purple-500 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
             >
-              Ver Todos os Pacotes Disponíveis
+              Ver todos os pacotes
             </button>
           </div>
-        </div>
-      )}
-
+        )}
+      </div>
     </section>
   );
 };

@@ -53,7 +53,7 @@ export const Footer: React.FC<FooterProps> = () => {
                 </a>
               </li>
               <li>
-                <a href="#pacotes" className="hover:text-emerald-400 transition-colors flex items-center gap-1.5">
+                <a href="#garantia" className="hover:text-emerald-400 transition-colors flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
                   <span>Garantia de Entrega & Segurança</span>
                 </a>
