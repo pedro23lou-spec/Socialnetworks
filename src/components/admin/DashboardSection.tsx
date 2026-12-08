@@ -140,8 +140,11 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
             </button>
           </div>
           <div className="text-2xl sm:text-3xl font-extrabold text-white font-mono tabular-nums tracking-tight">
-            {smmConfig.currency === 'USD' ? '$' : 'R$'}{' '}
-            {parseFloat(smmConfig.balance || '0').toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {smmConfig?.currency === 'USD' ? '$' : 'R$'}{' '}
+            {(Number.isFinite(parseFloat(smmConfig?.balance || '0'))
+              ? parseFloat(smmConfig?.balance || '0')
+              : 0
+            ).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
           <div className="mt-2 flex items-center justify-between text-xs">
             <span className="text-slate-400 text-[11px]">API v2 Up Mídias</span>

@@ -134,7 +134,10 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           <div className="flex items-baseline justify-between">
             <div className="text-xl font-extrabold text-white font-mono tabular-nums tracking-tight">
               {smmCurrency === 'USD' ? '$' : 'R$'}{' '}
-              {parseFloat(smmBalance || '0').toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {(Number.isFinite(parseFloat(smmBalance || '0'))
+                ? parseFloat(smmBalance || '0')
+                : 0
+              ).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <button
               onClick={() => onSelectTab('settings')}

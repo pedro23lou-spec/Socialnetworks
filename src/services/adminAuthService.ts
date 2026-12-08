@@ -1,5 +1,18 @@
 import { getSupabaseClient } from './supabaseService';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
+import {
+  clearInMemoryServerToken,
+  getAdminAuthHeaders,
+  getInMemoryServerToken,
+  hasInMemoryServerToken,
+  setInMemoryServerToken,
+} from './adminTokenStore';
+
+export {
+  clearInMemoryServerToken,
+  getAdminAuthHeaders,
+  hasInMemoryServerToken,
+};
 
 const ADMIN_CREDENTIALS_STORAGE_KEY = 'social_networks_admin_credentials_v1';
 const PBKDF2_ITERATIONS = 100_000;
@@ -26,23 +39,6 @@ export interface AdminCredentialInfo {
   updatedAt: string | null;
   storageSource: 'postgres' | 'server' | 'supabase' | 'local' | 'default';
   envManaged?: boolean;
-}
-
-// Keep the server-issued Bearer token strictly in JS memory (never in localStorage/sessionStorage)
-let inMemoryAdminBearerToken: string | null = null;
-
-export function hasInMemoryServerToken(): boolean {
-  return Boolean(inMemoryAdminBearerToken);
-}
-
-export function getAdminAuthHeaders(): Record<string, string> {
-  return inMemoryAdminBearerToken
-    ? { Authorization: `Bearer ${inMemoryAdminBearerToken}` }
-    : {};
-}
-
-export function clearInMemoryServerToken(): void {
-  inMemoryAdminBearerToken = null;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -218,21 +214,15 @@ async function saveSupabaseCredential(record: StoredAdminCredential): Promise<bo
   }
 }
 
-function isJsonResponse(res: Response): boolean {
-  const ct = res.headers.get('content-type') || '';
-  return ct.toLowerCase().includes('application/json');
-}
-
 /**
  * Verifies admin login credentials.
- * Uses the Express backend API when available (Node full-stack runtime),
- * and seamlessly falls back to salted PBKDF2-SHA256 verification against
- * Supabase / localStorage (or initial fallback admin / 7782) on static hosting (e.g. Vercel).
+ * Uses the Express/Vercel Serverless backend API when available,
+ * and falls back safely to salted PBKDF2-SHA256 verification if the API is unreachable.
  */
 export async function verifyAdminLogin(
   username: string,
   password: string
-): Promise<{ success: boolean; username?: string; error?: string }> {
+): Promise<{ success: boolean; username?: string; hasServerToken?: boolean; error?: string }> {
   const cleanUser = normalizeUsername(username);
   const cleanPass = password.trim();
 
@@ -252,9 +242,13 @@ export async function verifyAdminLogin(
     if (parsed.isJson && parsed.data) {
       if (parsed.ok && parsed.data.success) {
         if (typeof parsed.data.token === 'string' && parsed.data.token.length > 0) {
-          inMemoryAdminBearerToken = parsed.data.token;
+          setInMemoryServerToken(parsed.data.token);
         }
-        return { success: true, username: parsed.data.username || cleanUser };
+        return {
+          success: true,
+          username: parsed.data.username || cleanUser,
+          hasServerToken: hasInMemoryServerToken(),
+        };
       }
       return {
         success: false,
@@ -305,13 +299,14 @@ export async function verifyAdminLogin(
  * Fetches metadata about the currently active admin credentials (never returns password or hash).
  */
 export async function getAdminCredentialInfo(): Promise<AdminCredentialInfo> {
-  if (inMemoryAdminBearerToken) {
+  const activeToken = getInMemoryServerToken();
+  if (activeToken) {
     try {
       const res = await fetch('/api/admin/credentials', {
         method: 'GET',
         headers: {
           Accept: 'application/json',
-          Authorization: `Bearer ${inMemoryAdminBearerToken}`,
+          Authorization: `Bearer ${activeToken}`,
         },
       });
       const parsed = await safeParseJsonResponse(res);
@@ -431,7 +426,7 @@ export async function saveAdminCredentials(params: {
         };
       }
       if (typeof parsed.data.token === 'string' && parsed.data.token.length > 0) {
-        inMemoryAdminBearerToken = parsed.data.token;
+        setInMemoryServerToken(parsed.data.token);
       }
       serverSaved = true;
       serverDriver = parsed.data.storageDriver;
@@ -481,8 +476,8 @@ export async function saveAdminCredentials(params: {
  * Invalidates the active server session token on logout.
  */
 export async function logoutAdminSession(): Promise<void> {
-  const token = inMemoryAdminBearerToken;
-  inMemoryAdminBearerToken = null;
+  const token = getInMemoryServerToken();
+  clearInMemoryServerToken();
   if (!token) return;
 
   try {

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 import {
   PackageItem,
   InfinitePayConfig,
@@ -28,7 +29,7 @@ import {
   fetchAdminSettingsFromServer,
   saveAdminSettingsToServer,
 } from '../services/settingsService';
-import { getAdminAuthHeaders } from '../services/adminAuthService';
+import { getAdminAuthHeaders } from '../services/adminTokenStore';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
 import { formatInstagramTarget } from '../utils/infinitePayValidator';
 
@@ -97,21 +98,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isSyncingAllSmm, setIsSyncingAllSmm] = useState(false);
   const [isSimulatingPaidId, setIsSimulatingPaidId] = useState<string | null>(null);
 
-  const reloadPedidos = async () => {
+  const [dataLoadError, setDataLoadError] = useState<string | null>(null);
+
+  const reloadPedidos = useCallback(async () => {
     setIsLoadingPedidos(true);
     try {
       const data = await fetchPedidos();
-      setPedidos(data);
-    } catch {
-      // ignore
+      setPedidos(Array.isArray(data) ? data.filter((p): p is Pedido => Boolean(p && typeof p === 'object' && p.id)) : []);
+    } catch (err: any) {
+      setDataLoadError(
+        `Não foi possível carregar os pedidos do banco: ${err?.message || 'falha de conexão'}.`
+      );
     } finally {
       setIsLoadingPedidos(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    reloadPedidos();
-  }, [activeTab]);
+    void reloadPedidos();
+  }, [activeTab, reloadPedidos]);
 
   // ==========================================
   // SMM, GATEWAY & WHATSAPP CONFIG (PERSISTED IN DB)
@@ -127,44 +132,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return 'servidor';
   };
 
-  // Hydrate full admin settings from database on mount
-  useEffect(() => {
-    let active = true;
-    fetchAdminSettingsFromServer().then((res) => {
-      if (!active) return;
+  const hydrateAdminSettings = useCallback(async () => {
+    try {
+      const res = await fetchAdminSettingsFromServer();
       if (res.requiresReauth) {
         onRequireReauth?.();
         return;
       }
-      if (res.success && res.settings) {
+      if (res.success && res.settings && typeof res.settings === 'object') {
+        setDataLoadError(null);
         if (res.storageDriver) setStorageDriver(res.storageDriver);
-        if (res.settings.smm) {
+        if (res.settings.smm && typeof res.settings.smm === 'object') {
           setSmmConfig((prev) => {
+            const rawBalance = res.settings!.smm.balance ?? prev.balance ?? '0.00';
+            const parsedBal = Number.parseFloat(String(rawBalance));
             const merged: SmmConfig = {
               ...prev,
               ...res.settings!.smm,
-              apiUrl: res.settings!.smm.apiUrl || prev.apiUrl || 'https://upmidiass.net/api/v2',
+              apiUrl:
+                typeof res.settings!.smm.apiUrl === 'string' && res.settings!.smm.apiUrl.trim()
+                  ? res.settings!.smm.apiUrl.trim()
+                  : prev.apiUrl || 'https://upmidiass.net/api/v2',
+              apiKey: typeof res.settings!.smm.apiKey === 'string' ? res.settings!.smm.apiKey : prev.apiKey || '',
+              balance: Number.isFinite(parsedBal) ? parsedBal.toFixed(2) : '0.00',
+              currency:
+                typeof res.settings!.smm.currency === 'string' && res.settings!.smm.currency.trim()
+                  ? res.settings!.smm.currency
+                  : prev.currency || 'BRL',
+              enabled: res.settings!.smm.enabled !== false,
             };
             saveSmmConfig(merged);
             return merged;
           });
         }
-        if (res.settings.infinitepay) {
+        if (res.settings.infinitepay && typeof res.settings.infinitepay === 'object') {
           onUpdateInfinitePayConfig({
             ...infinitePayConfig,
             ...res.settings.infinitepay,
           });
         }
-        if (res.settings.whatsapp) {
+        if (res.settings.whatsapp && typeof res.settings.whatsapp === 'object') {
           onUpdateWhatsappConfig(res.settings.whatsapp);
         }
+      } else if (!res.success && res.error) {
+        setDataLoadError(
+          `Não foi possível ler as configurações do banco: ${res.error}`
+        );
       }
-    });
-    return () => {
-      active = false;
-    };
+    } catch (err: any) {
+      setDataLoadError(
+        `Falha ao comunicar com o servidor de configurações: ${err?.message || 'erro inesperado'}.`
+      );
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Hydrate full admin settings from database on mount
+  useEffect(() => {
+    void hydrateAdminSettings();
+  }, [hydrateAdminSettings]);
 
   const handleRefreshSmmBalance = async () => {
     setIsCheckingBalance(true);
@@ -624,8 +650,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const activePackagesCount = packages.filter((p) => p.active).length;
-  const pendingOrdersCount = pedidos.filter((p) => p.status_pagamento === 'Pendente' || p.status_smm === 'Pendente').length;
+  const safePackages = Array.isArray(packages)
+    ? packages.filter((p): p is PackageItem => Boolean(p && typeof p === 'object' && p.id))
+    : [];
+  const safePedidos = Array.isArray(pedidos)
+    ? pedidos.filter((p): p is Pedido => Boolean(p && typeof p === 'object' && p.id))
+    : [];
+  const parsedBalance = Number.parseFloat(String(smmConfig?.balance ?? '0'));
+  const safeSmmBalance = Number.isFinite(parsedBalance) ? parsedBalance.toFixed(2) : '0.00';
+
+  const activePackagesCount = safePackages.filter((p) => p.active !== false).length;
+  const pendingOrdersCount = safePedidos.filter(
+    (p) => p.status_pagamento === 'Pendente' || p.status_smm === 'Pendente'
+  ).length;
 
   return (
     <div className="min-h-screen bg-[#070A13] text-slate-100 flex flex-col font-sans">
@@ -634,10 +671,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         activePackagesCount={activePackagesCount}
-        totalPackagesCount={packages.length}
+        totalPackagesCount={safePackages.length}
         pendingOrdersCount={pendingOrdersCount}
-        smmBalance={smmConfig.balance || '0.00'}
-        smmCurrency={smmConfig.currency || 'BRL'}
+        smmBalance={safeSmmBalance}
+        smmCurrency={smmConfig?.currency || 'BRL'}
         isCheckingBalance={isCheckingBalance}
         onRefreshBalance={handleRefreshSmmBalance}
         onGoToStore={onGoToStore}
@@ -649,14 +686,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         activePackagesCount={activePackagesCount}
-        totalPackagesCount={packages.length}
+        totalPackagesCount={safePackages.length}
         pendingOrdersCount={pendingOrdersCount}
-        smmBalance={smmConfig.balance || '0.00'}
-        smmCurrency={smmConfig.currency || 'BRL'}
+        smmBalance={safeSmmBalance}
+        smmCurrency={smmConfig?.currency || 'BRL'}
         isCheckingBalance={isCheckingBalance}
         onRefreshAll={() => {
-          reloadPedidos();
-          handleRefreshSmmBalance();
+          void reloadPedidos();
+          void hydrateAdminSettings();
+          void handleRefreshSmmBalance();
         }}
         onGoToStore={onGoToStore}
         onOpenLogoutModal={() => setIsLogoutModalOpen(true)}
@@ -664,11 +702,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* 3. Main Content Viewport (Desktop offset with lg:pl-72) */}
       <main className="flex-1 lg:pl-72 w-full max-w-[1600px] mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+        {dataLoadError && (
+          <div
+            role="alert"
+            className="p-3.5 sm:p-4 rounded-2xl bg-amber-950/50 border border-amber-500/40 text-amber-100 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-bold text-amber-200">Aviso ao carregar dados do servidor</p>
+                <p className="text-amber-100/90 leading-snug">{dataLoadError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDataLoadError(null);
+                void hydrateAdminSettings();
+                void reloadPedidos();
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Tentar novamente</span>
+            </button>
+          </div>
+        )}
+
         {/* SECTION 1: 📊 Dashboard / Visão Geral */}
         {activeTab === 'dashboard' && (
           <DashboardSection
-            pedidos={pedidos}
-            packages={packages}
+            pedidos={safePedidos}
+            packages={safePackages}
             smmConfig={smmConfig}
             isCheckingSmmBalance={isCheckingBalance}
             onCheckSmmBalance={handleRefreshSmmBalance}
@@ -682,7 +747,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {/* SECTION 2: 📦 Gerenciar Pacotes */}
         {activeTab === 'packages' && (
           <PackagesSection
-            packages={packages}
+            packages={safePackages}
             onSavePackage={onSavePackage}
             onDeletePackage={onDeletePackage}
             onToggleActive={onToggleActive}
@@ -694,7 +759,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {/* SECTION 3: 🛒 Histórico de Pedidos (100% Mobile Optimized Stacked Cards) */}
         {activeTab === 'orders' && (
           <OrdersSection
-            pedidos={pedidos}
+            pedidos={safePedidos}
             isLoading={isLoadingPedidos}
             onReload={reloadPedidos}
             onOpenDetails={(order) => setSelectedOrderForModal(order)}

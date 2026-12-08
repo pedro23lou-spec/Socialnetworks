@@ -1,6 +1,6 @@
 import { Pedido, SmmConfig } from '../types';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
-import { getAdminAuthHeaders } from './adminAuthService';
+import { getAdminAuthHeaders } from './adminTokenStore';
 
 export const SMM_CONFIG_KEY = 'social_networks_smm_config_v1';
 
@@ -12,13 +12,33 @@ export const DEFAULT_SMM_CONFIG: SmmConfig = {
   currency: 'BRL',
 };
 
-// Load SMM config from local storage cache
+// Load SMM config from local storage cache (defensive against null/corrupted values)
 export function getSavedSmmConfig(): SmmConfig {
   try {
     const raw = localStorage.getItem(SMM_CONFIG_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return { ...DEFAULT_SMM_CONFIG, ...parsed };
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const balanceNum = Number.parseFloat(String(parsed.balance ?? '0'));
+        return {
+          ...DEFAULT_SMM_CONFIG,
+          apiUrl:
+            typeof parsed.apiUrl === 'string' && parsed.apiUrl.trim()
+              ? parsed.apiUrl.trim()
+              : DEFAULT_SMM_CONFIG.apiUrl,
+          apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+          enabled: parsed.enabled !== false,
+          balance: Number.isFinite(balanceNum) ? balanceNum.toFixed(2) : '0.00',
+          currency:
+            typeof parsed.currency === 'string' && parsed.currency.trim()
+              ? parsed.currency.trim()
+              : 'BRL',
+          lastTestedAt:
+            typeof parsed.lastTestedAt === 'number' && Number.isFinite(parsed.lastTestedAt)
+              ? parsed.lastTestedAt
+              : undefined,
+        };
+      }
     }
   } catch {
     // ignore

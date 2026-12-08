@@ -1,4 +1,18 @@
 {
+  "headers": [
+    {
+      "source": "/index.html",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/infinitepay/create-charge", "destination": "/api/checkout/create" },
     { "source": "/api/infinitepay/verify-pix", "destination": "/api/orders/approve" },
@@ -8,7 +22,6 @@
     { "source": "/api/pedidos/:id", "destination": "/api/orders/:id" },
     { "source": "/api/smm/sync-all", "destination": "/api/smm/status?mode=sync-all" },
     { "source": "/api/admin/logout", "destination": "/api/admin/login?action=logout" },
-    { "source": "/api/(.*)", "destination": "/api/$1" },
-    { "source": "/((?!api/).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|assets/|favicon\\.ico|robots\\.txt|sitemap\\.xml).*)", "destination": "/index.html" }
   ]
 }

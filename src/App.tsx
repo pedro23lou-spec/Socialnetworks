@@ -12,6 +12,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { AdminLoginView } from './components/AdminLoginView';
 import { SuccessPage } from './components/SuccessPage';
 import { WhatsAppFloatingButton } from './components/WhatsAppFloatingButton';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { hasInMemoryServerToken, logoutAdminSession } from './services/adminAuthService';
 import {
   fetchPublicStoreSettings,
@@ -19,6 +20,51 @@ import {
   saveWhatsAppConfigLocal,
 } from './services/settingsService';
 import { sanitizeInfinitePayHandle, sanitizeInfinitePayKey } from './utils/infinitePayValidator';
+
+function sanitizeSavedPackages(raw: unknown): PackageItem[] {
+  if (!Array.isArray(raw)) return DEFAULT_PACKAGES;
+  const cleaned = raw
+    .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+    .map((item): PackageItem | null => {
+      const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : '';
+      const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '';
+      const category: PackageCategory =
+        item.category === 'curtidas' || item.category === 'views' ? item.category : 'seguidores';
+      const quantity = Number(item.quantity);
+      const price = Number(item.price);
+      if (!id || !name || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(price) || price <= 0) {
+        return null;
+      }
+      const origPrice = Number(item.originalPrice);
+      return {
+        id,
+        category,
+        name,
+        quantity,
+        price,
+        originalPrice: Number.isFinite(origPrice) && origPrice > 0 ? origPrice : undefined,
+        highlightTag: typeof item.highlightTag === 'string' ? item.highlightTag : undefined,
+        deliveryTime:
+          typeof item.deliveryTime === 'string' && item.deliveryTime.trim()
+            ? item.deliveryTime
+            : '5 a 15 minutos',
+        serviceId:
+          item.serviceId !== undefined && item.serviceId !== null && String(item.serviceId).trim()
+            ? String(item.serviceId).trim()
+            : '101',
+        features: Array.isArray(item.features)
+          ? item.features.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
+          : [],
+        active: item.active !== false,
+        createdAt:
+          typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
+            ? item.createdAt
+            : Date.now(),
+      };
+    })
+    .filter((item): item is PackageItem => item !== null);
+  return cleaned.length > 0 ? cleaned : DEFAULT_PACKAGES;
+}
 
 const STORAGE_KEY = 'social_networks_packages_v3';
 const INFINITEPAY_STORAGE_KEY = 'social_networks_infinitepay_v1';
@@ -61,15 +107,12 @@ function hasValidAdminSession(): boolean {
 function MainApp() {
   const { showToast } = useToast();
 
-  // Initialize packages from LocalStorage or default fallback
+  // Initialize packages from LocalStorage with strict sanitization or default fallback
   const [packages, setPackages] = useState<PackageItem[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
+        return sanitizeSavedPackages(JSON.parse(saved));
       }
     } catch {
       // Fallback
@@ -131,21 +174,25 @@ function MainApp() {
   // Load non-secret public storefront settings (WhatsApp number/message & InfinitePay handle)
   useEffect(() => {
     let active = true;
-    fetchPublicStoreSettings().then((pub) => {
-      if (!active || !pub) return;
-      if (pub.whatsapp) {
-        setWhatsappConfig(pub.whatsapp);
-      }
-      if (pub.infinitepayHandle || pub.merchantName) {
-        setInfinitePayConfig((prev) => ({
-          ...prev,
-          ...(pub.infinitepayHandle
-            ? { handle: sanitizeInfinitePayHandle(pub.infinitepayHandle, prev.handle) }
-            : {}),
-          ...(pub.merchantName ? { merchantName: pub.merchantName } : {}),
-        }));
-      }
-    });
+    fetchPublicStoreSettings()
+      .then((pub) => {
+        if (!active || !pub) return;
+        if (pub.whatsapp && typeof pub.whatsapp === 'object') {
+          setWhatsappConfig(pub.whatsapp);
+        }
+        if (pub.infinitepayHandle || pub.merchantName) {
+          setInfinitePayConfig((prev) => ({
+            ...prev,
+            ...(pub.infinitepayHandle
+              ? { handle: sanitizeInfinitePayHandle(pub.infinitepayHandle, prev.handle) }
+              : {}),
+            ...(pub.merchantName ? { merchantName: String(pub.merchantName) } : {}),
+          }));
+        }
+      })
+      .catch(() => {
+        // Ignore transient network failures on storefront settings fetch
+      });
     return () => {
       active = false;
     };
@@ -242,18 +289,21 @@ function MainApp() {
 
   // Admin authentication handlers
   const handleAdminLoginSuccess = () => {
+    if (!hasInMemoryServerToken()) {
+      setIsAdminAuthenticated(false);
+      showToast(
+        'O servidor de autenticação (/api/admin/login) não emitiu uma sessão válida. Tente novamente em instantes.',
+        'error'
+      );
+      return;
+    }
     try {
       sessionStorage.setItem(ADMIN_AUTH_SESSION_KEY, ADMIN_AUTH_TOKEN);
     } catch {
-      // storage unavailable
+      // storage unavailable — keep authenticated in memory so /adm remains usable
     }
-    if (hasValidAdminSession()) {
-      setIsAdminAuthenticated(true);
-      showToast('Bem-vindo ao Painel Administrativo!', 'success');
-    } else {
-      setIsAdminAuthenticated(false);
-      showToast('Não foi possível iniciar a sessão no navegador. Verifique se o armazenamento de sessão está habilitado.', 'error');
-    }
+    setIsAdminAuthenticated(true);
+    showToast('Bem-vindo ao Painel Administrativo!', 'success');
   };
 
   const handleAdminLogout = () => {
@@ -291,25 +341,31 @@ function MainApp() {
     }
   };
 
-  // 1. Authenticated Admin View: strictly requires valid sessionStorage token
-  if (isAdminRoute && isAdminAuthenticated && hasValidAdminSession()) {
+  // 1. Authenticated Admin View: strictly requires valid in-memory server Bearer token
+  if (isAdminRoute && isAdminAuthenticated && hasInMemoryServerToken()) {
     return (
-      <div className="min-h-screen bg-[#070A13] text-slate-100 font-sans selection:bg-purple-500/30 selection:text-purple-200">
-        <AdminPanel
-          packages={packages}
-          onSavePackage={handleSavePackage}
-          onDeletePackage={handleDeletePackage}
-          onToggleActive={handleToggleActive}
-          onResetDefaults={handleResetDefaults}
-          onGoToStore={handleGoToStore}
-          onLogout={handleAdminLogout}
-          onRequireReauth={handleRequireReauth}
-          infinitePayConfig={infinitePayConfig}
-          onUpdateInfinitePayConfig={setInfinitePayConfig}
-          whatsappConfig={whatsappConfig}
-          onUpdateWhatsappConfig={handleUpdateWhatsappConfig}
-        />
-      </div>
+      <ErrorBoundary
+        scope="admin"
+        onGoToLogin={handleRequireReauth}
+        onGoHome={handleGoToStore}
+      >
+        <div className="min-h-screen bg-[#070A13] text-slate-100 font-sans selection:bg-purple-500/30 selection:text-purple-200">
+          <AdminPanel
+            packages={packages}
+            onSavePackage={handleSavePackage}
+            onDeletePackage={handleDeletePackage}
+            onToggleActive={handleToggleActive}
+            onResetDefaults={handleResetDefaults}
+            onGoToStore={handleGoToStore}
+            onLogout={handleAdminLogout}
+            onRequireReauth={handleRequireReauth}
+            infinitePayConfig={infinitePayConfig}
+            onUpdateInfinitePayConfig={setInfinitePayConfig}
+            whatsappConfig={whatsappConfig}
+            onUpdateWhatsappConfig={handleUpdateWhatsappConfig}
+          />
+        </div>
+      </ErrorBoundary>
     );
   }
 
@@ -327,15 +383,19 @@ function MainApp() {
       <main className="flex-1">
         {isSuccessRoute ? (
           /* ================= PÁGINA DE SUCESSO PÓS-PAGAMENTO (/sucesso) ================= */
-          <div className="animate-in fade-in duration-300">
-            <SuccessPage onGoHome={handleGoToStore} whatsappNumber={whatsappConfig.number} />
-          </div>
+          <ErrorBoundary scope="app" onGoHome={handleGoToStore}>
+            <div className="animate-in fade-in duration-300">
+              <SuccessPage onGoHome={handleGoToStore} whatsappNumber={whatsappConfig.number} />
+            </div>
+          </ErrorBoundary>
         ) : isAdminRoute ? (
           /* ================= LOGIN ADMINISTRATIVO EXCLUSIVO (/adm) ================= */
-          <AdminLoginView
-            onLoginSuccess={handleAdminLoginSuccess}
-            onGoToStore={handleGoToStore}
-          />
+          <ErrorBoundary scope="admin" onGoHome={handleGoToStore}>
+            <AdminLoginView
+              onLoginSuccess={handleAdminLoginSuccess}
+              onGoToStore={handleGoToStore}
+            />
+          </ErrorBoundary>
         ) : (
           /* ================= VISÃO DO CLIENTE (DIRETO AOS PACOTES) ================= */
           <div className="animate-in fade-in duration-200">

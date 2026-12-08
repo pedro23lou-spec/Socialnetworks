@@ -237,7 +237,10 @@ export const AdminMobileNav: React.FC<AdminMobileNavProps> = ({
 
               <div className="text-lg font-extrabold text-white font-mono tabular-nums">
                 {smmCurrency === 'USD' ? '$' : 'R$'}{' '}
-                {parseFloat(smmBalance || '0').toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {(Number.isFinite(parseFloat(smmBalance || '0'))
+                  ? parseFloat(smmBalance || '0')
+                  : 0
+                ).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
               <p className="text-[10px] text-slate-400 mt-0.5">Disponível para despachos SMM</p>
             </div>

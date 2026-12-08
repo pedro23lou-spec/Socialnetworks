@@ -1,6 +1,6 @@
 import { InfinitePayConfig, SmmConfig, WhatsAppConfig } from '../types';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
-import { getAdminAuthHeaders } from './adminAuthService';
+import { getAdminAuthHeaders } from './adminTokenStore';
 
 export const WHATSAPP_CONFIG_KEY = 'social_networks_whatsapp_config_v1';
 

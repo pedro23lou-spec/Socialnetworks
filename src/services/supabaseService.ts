@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Pedido, StatusPagamento, StatusSmm, SupabaseConfig } from '../types';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
-import { getAdminAuthHeaders } from './adminAuthService';
+import { getAdminAuthHeaders } from './adminTokenStore';
 
 export const SUPABASE_CONFIG_KEY = 'social_networks_supabase_config_v1';
 export const LOCAL_ORDERS_KEY = 'social_networks_pedidos_local_v1';

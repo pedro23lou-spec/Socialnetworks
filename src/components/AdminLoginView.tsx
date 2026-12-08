@@ -22,6 +22,12 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onLoginSuccess, 
     try {
       const result = await verifyAdminLogin(username, password);
       if (result.success) {
+        if (!result.hasServerToken) {
+          setError(
+            'Não foi possível conectar à API de autenticação do servidor (/api/admin/login). Verifique a conexão ou as Serverless Functions e tente novamente.'
+          );
+          return;
+        }
         onLoginSuccess();
       } else {
         setError(
