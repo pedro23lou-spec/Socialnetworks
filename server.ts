@@ -5,6 +5,13 @@ import QRCode from 'qrcode';
 import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import {
+  formatInstagramTarget,
+  isValidInfinitePayCheckoutUrl,
+  sanitizeInfinitePayHandle,
+  sanitizeInfinitePayKey,
+  toAmountInCents,
+} from './src/utils/infinitePayValidator.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -809,209 +816,344 @@ app.post('/api/infinitepay/test-key', (req: Request, res: Response) => {
 // INFINITEPAY OFFICIAL CHECKOUT & PIX API
 // ==========================================
 
-// 1. CRIAR COBRANÇA DINÂMICA VIA API OFICIAL DA INFINITEPAY
+const INFINITEPAY_CHECKOUT_ENDPOINTS = [
+  'https://api.checkout.infinitepay.io/links',
+  'https://api.infinitepay.io/invoices/public/checkout/links',
+] as const;
+
+async function postInfinitePayCheckoutLink(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  apiKey: string
+): Promise<{
+  ok: boolean;
+  status: number;
+  url: string;
+  checkoutId: string;
+  transactionId: string;
+  pixCode: string;
+  qrCodeUrl: string;
+  errorText: string;
+}> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  if (apiKey) {
+    headers['X-Api-Key'] = apiKey;
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    const rawText = await resp.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+
+    if (!resp.ok) {
+      const msg = String(data?.message || data?.error || rawText || `HTTP ${resp.status}`).slice(0, 220);
+      return {
+        ok: false,
+        status: resp.status,
+        url: '',
+        checkoutId: '',
+        transactionId: '',
+        pixCode: '',
+        qrCodeUrl: '',
+        errorText: msg,
+      };
+    }
+
+    const candidateUrl = String(
+      data?.url ||
+        data?.checkout_url ||
+        data?.payment_url ||
+        data?.link ||
+        data?.data?.url ||
+        data?.data?.checkout_url ||
+        data?.data?.payment_url ||
+        ''
+    ).trim();
+
+    const rawPix = String(
+      data?.pix_code ||
+        data?.brcode ||
+        data?.br_code ||
+        data?.pix?.code ||
+        data?.pix?.brcode ||
+        data?.data?.pix_code ||
+        ''
+    ).trim();
+
+    const rawQr = String(
+      data?.qr_code_url || data?.brcode_url || data?.pix?.qr_code_url || data?.data?.qr_code_url || ''
+    ).trim();
+
+    return {
+      ok: true,
+      status: resp.status,
+      url: candidateUrl,
+      checkoutId: String(data?.slug || data?.checkout_id || data?.id || data?.data?.checkout_id || data?.data?.id || ''),
+      transactionId: String(
+        data?.transaction_id || data?.order_nsu || data?.nsu || data?.data?.transaction_id || ''
+      ),
+      pixCode: rawPix,
+      qrCodeUrl: rawQr,
+      errorText: '',
+    };
+  } catch (err: any) {
+    clearTimeout(timeoutId);
+    return {
+      ok: false,
+      status: 0,
+      url: '',
+      checkoutId: '',
+      transactionId: '',
+      pixCode: '',
+      qrCodeUrl: '',
+      errorText: String(err?.message || 'Falha de comunicação com a InfinitePay').slice(0, 180),
+    };
+  }
+}
+
+// 1. CRIAR COBRANÇA DINÂMICA VIA API OFICIAL DA INFINITEPAY (VALOR EXATO EM CENTAVOS)
 app.post('/api/infinitepay/create-charge', async (req: Request, res: Response) => {
   const {
-    handle, // Tag / InfiniteTag do comerciante (ex: socialnetworks)
-    amount, // em reais (ex: 19.90) ou centavos
+    handle,
+    amount,
+    amount_cents,
     order_id,
+    order_nsu,
     order_key,
-    external_id = order_id, // ID único do pedido
+    external_id,
     package_name = 'Pacote de Engajamento Social',
     package_id = 'pkg-dinamico',
     pacote_categoria = 'seguidores',
     service_id = '101',
     quantity = 100,
-    redirect_url,
     customer = {},
     apiKey = '',
-    merchantName = 'Social Networks',
-    pixKey = '45.123.456/0001-90',
-  } = req.body;
+  } = req.body || {};
 
-  const orderId = String(order_id || external_id || `INF-${Math.floor(100000 + Math.random() * 900000)}`);
+  // 1. Validação estrita do valor exato em centavos (ex: R$ 19,90 -> 1990)
+  let amountInCents: number | null = null;
+  if (amount_cents !== undefined && amount_cents !== null) {
+    const parsedCents = Number(amount_cents);
+    if (Number.isInteger(parsedCents) && parsedCents >= 100 && parsedCents <= 5_000_000) {
+      amountInCents = parsedCents;
+    }
+  }
+  if (amountInCents === null) {
+    amountInCents = toAmountInCents(amount);
+  }
 
-  // 1. FORMATO DO VALOR (AMOUNT):
-  // Garanta que o campo amount seja um NÚMERO INTEIRO em centavos.
-  // Exemplo: Para R$ 19,90, converta usando Math.round(19.90 * 100) para enviar exatamente 1990 (integer)
-  const rawAmount = typeof amount === 'string' ? parseFloat(amount.replace(',', '.')) : Number(amount);
-  const amountInReais = isNaN(rawAmount) || rawAmount <= 0 ? 4.99 : rawAmount;
-  const amountInCents: number = Math.round(amountInReais * 100);
+  if (amountInCents === null) {
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_AMOUNT',
+      error: 'Valor do pacote inválido. Não é possível gerar cobrança sem um valor exato.',
+    });
+  }
 
-  // 1. SIMPLIFICAÇÃO: Handle cadastrado no ADM (sem $ ou @) e dados do cliente limpos
-  const cleanHandle = String(handle || 'socialnetworks').replace(/[$@]/g, '').replace(/[^a-zA-Z0-9_-]/g, '').trim() || 'socialnetworks';
-  const rawPhone = customer.whatsapp || customer.phone || '';
-  const cleanPhone = String(rawPhone).replace(/\D/g, '') || '11999999999';
-  const cleanEmail = customer.email && String(customer.email).includes('@')
-    ? String(customer.email).trim()
-    : 'contato@socialnetworks.com';
-  const cleanCustomerName = String(customer.name || customer.instagram || 'Cliente Social Networks').slice(0, 100);
-  const cleanPackageName = String(package_name || 'Pacote de Engajamento Social').slice(0, 100);
-  const cleanServiceId = String(service_id || '101');
-  const cleanQuantity = Number(quantity) || 100;
+  const amountInReais = Number((amountInCents / 100).toFixed(2));
 
-  // 1. URL DE RETORNO DINÂMICA (REQ.HEADERS.ORIGIN OU NEXT_PUBLIC_SITE_URL):
-  const forwardedProto = (req.headers['x-forwarded-proto'] as string) || (req.secure ? 'https' : 'http');
-  const forwardedHost = (req.headers['x-forwarded-host'] as string) || req.headers.host;
-  const hostFromHeaders = forwardedHost ? `${forwardedProto}://${forwardedHost}` : '';
+  const rawOrderId = String(order_id || order_nsu || external_id || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  const orderId = rawOrderId || `INF-${Math.floor(100000 + Math.random() * 900000)}`;
+
+  const defaultHandle = sanitizeInfinitePayHandle(process.env.INFINITEPAY_HANDLE, 'socialnetworks');
+  const cleanHandle = sanitizeInfinitePayHandle(handle, defaultHandle);
+  const cleanPhone = String(customer?.whatsapp || customer?.phone || '').replace(/\D/g, '').slice(0, 15);
+  const rawTarget = String(customer?.instagram || customer?.name || '').trim().slice(0, 200);
+  const formattedTarget = formatInstagramTarget(rawTarget);
+  const cleanPackageName = String(package_name || 'Pacote de Engajamento Social').trim().slice(0, 120);
+  const cleanPackageId = String(package_id || 'pkg-dinamico').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const cleanServiceId = String(service_id || '101').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  const cleanQuantity = Math.max(1, Math.min(10_000_000, Math.round(Number(quantity) || 1)));
+
+  // 2. Construção segura de redirect_url a partir da origem confiável do servidor
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http'))
+    .split(',')[0]
+    .trim();
+  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  const hostFromHeaders =
+    forwardedHost && /^[a-zA-Z0-9.:-]+$/.test(forwardedHost)
+      ? `${forwardedProto === 'https' ? 'https' : 'http'}://${forwardedHost}`
+      : '';
 
   const siteUrl = (
-    req.headers.origin ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '') ||
-    process.env.SITE_URL ||
     hostFromHeaders ||
-    (process.env.APP_URL ? process.env.APP_URL.replace(/\/$/, '') : '') ||
+    (process.env.APP_URL ? process.env.APP_URL.replace(/\/+$/, '') : '') ||
+    (process.env.SITE_URL ? process.env.SITE_URL.replace(/\/+$/, '') : '') ||
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL.replace(/\/+$/, '')}` : '') ||
     'http://localhost:3000'
-  ).replace(/\/$/, '');
+  ).replace(/\/+$/, '');
 
-  const redirectUrl = `${siteUrl}/sucesso?order_id=${orderId}`;
+  const redirectUrl = `${siteUrl}/sucesso?order_id=${encodeURIComponent(orderId)}`;
+  const webhookUrl = siteUrl.startsWith('https://')
+    ? `${siteUrl}/api/infinitepay/webhook`
+    : undefined;
 
-  console.log(`[InfinitePay API] Criando hosted checkout oficial: Handle: ${cleanHandle}, Order ID: ${orderId}, Amount: ${amountInCents} centavos (R$ ${amountInReais.toFixed(2)}), Redirect: ${redirectUrl}`);
+  // 3. Salva o pedido pendente ANTES de chamar/abrir o checkout para garantir rastreabilidade e disparo Up Mídias
+  const existingIdx = cachedOrders.findIndex((p) => p.id === orderId || p.chave_pedido === orderId);
+  const baseOrderRecord = {
+    id: orderId,
+    chave_pedido:
+      (typeof order_key === 'string' && order_key.trim().slice(0, 80)) ||
+      `KEY-${orderId}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+    cliente_whatsapp: cleanPhone,
+    cliente_instagram: formattedTarget.display || rawTarget || '@cliente',
+    pacote_id: cleanPackageId,
+    pacote_nome: cleanPackageName,
+    pacote_categoria: (pacote_categoria as any) || 'seguidores',
+    quantidade: cleanQuantity,
+    valor: amountInReais,
+    status_pagamento: 'Pendente',
+    status_smm: 'Pendente',
+    service_id: cleanServiceId,
+    checkout_id: orderId,
+    transaction_id: orderId,
+    data_hora: new Date().toLocaleString('pt-BR'),
+  };
+
+  if (existingIdx >= 0) {
+    cachedOrders[existingIdx] = {
+      ...cachedOrders[existingIdx],
+      ...baseOrderRecord,
+      status_pagamento: cachedOrders[existingIdx].status_pagamento || 'Pendente',
+      status_smm: cachedOrders[existingIdx].status_smm || 'Pendente',
+    };
+  } else {
+    cachedOrders.unshift(baseOrderRecord as any);
+  }
+  saveOrdersToFile();
+
+  console.log(
+    `[InfinitePay API] Gerando link dinâmico: handle=${cleanHandle}, order=${orderId}, amount_cents=${amountInCents} (R$ ${amountInReais.toFixed(2)}), redirect=${redirectUrl}`
+  );
+
+  // 4. Montagem do payload oficial da InfinitePay (valores inteiros em centavos)
+  const envApiKey = sanitizeInfinitePayKey(process.env.INFINITEPAY_API_KEY);
+  const headerApiKey = sanitizeInfinitePayKey(
+    req.headers['x-api-key'] || req.headers.authorization || apiKey
+  );
+  const effectiveApiKey = envApiKey || headerApiKey;
+
+  const fullPayload: Record<string, unknown> = {
+    handle: cleanHandle,
+    order_nsu: orderId,
+    redirect_url: redirectUrl,
+    ...(webhookUrl ? { webhook_url: webhookUrl } : {}),
+    items: [
+      {
+        quantity: 1,
+        price: amountInCents,
+        description: cleanPackageName,
+      },
+    ],
+    metadata: {
+      order_id: orderId,
+      service_id: cleanServiceId,
+      package_id: cleanPackageId,
+      package_name: cleanPackageName,
+      target: formattedTarget.display || rawTarget,
+      whatsapp: cleanPhone,
+      quantity: cleanQuantity,
+    },
+  };
+
+  const minimalPayload: Record<string, unknown> = {
+    handle: cleanHandle,
+    order_nsu: orderId,
+    redirect_url: redirectUrl,
+    ...(webhookUrl ? { webhook_url: webhookUrl } : {}),
+    items: [
+      {
+        quantity: 1,
+        price: amountInCents,
+        description: cleanPackageName,
+      },
+    ],
+  };
 
   let checkoutId = '';
   let transactionId = '';
   let pixCode = '';
   let qrCodeUrl = '';
-  let paymentUrl = '';
+  let hostedCheckoutUrl = '';
+  let lastError = '';
 
-  // 2. FLUXO REAL DA API DA INFINITEPAY COM HOSTED CHECKOUT:
-  const effectiveApiKey = (apiKey && apiKey.trim()) || process.env.INFINITEPAY_API_KEY || '';
+  const keyAttempts = effectiveApiKey ? [effectiveApiKey, ''] : [''];
 
-  // 1. REMOVER EXIGÊNCIA DE CUSTOMER PRE-CADASTRO (EVITAR INFINITEPAY PASS POR WHATSAPP/SMS)
-  // Envia apenas o nome do cliente no customer e força payment_methods: ['pix']
-  const infinitePayPayload = {
-    handle: cleanHandle,
-    amount: amountInCents, // NÚMERO INTEIRO em centavos (ex: 1990)
-    order_id: orderId,
-    order_nsu: orderId,
-    external_id: orderId,
-    redirect_url: redirectUrl,
-    return_url: redirectUrl,
-    cancel_url: siteUrl,
-    items: [
-      {
-        name: cleanPackageName,
-        description: cleanPackageName,
-        quantity: 1,
-        price: amountInCents, // NÚMERO INTEIRO em centavos
-      },
-    ],
-    // Forçar direcionamento direto para a opção Pix
-    payment_methods: ['pix'],
-    default_payment_method: 'pix',
-    payment_method: 'pix',
-    // Não envia telefone/e-mail no bloco principal para não disparar login/SMS do InfinitePay Pass
-    customer: {
-      name: cleanCustomerName,
-    },
-    metadata: {
-      order_id: orderId,
-      service_id: cleanServiceId,
-      cliente_instagram: cleanCustomerName,
-      cliente_whatsapp: cleanPhone,
-      quantidade: cleanQuantity,
-      pacote_nome: cleanPackageName,
-      pacote_id: String(package_id || 'pkg-dinamico'),
-    },
-  };
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-  };
-
-  if (effectiveApiKey) {
-    const rawToken = effectiveApiKey.replace(/^Bearer\s+/i, '').trim();
-    headers['X-Api-Key'] = rawToken;
-    headers['Authorization'] = `Bearer ${rawToken}`;
-  }
-
-  // Tentativa primária no endpoint oficial de checkouts / links
-  const targetEndpoints = [
-    'https://api.checkout.infinitepay.io/links',
-    'https://api.infinitepay.io/v2/checkouts',
-  ];
-
-  for (const endpoint of targetEndpoints) {
-    if (paymentUrl || pixCode) break;
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
-
-      console.log(`[InfinitePay API] Enviando requisição oficial para: ${endpoint}`);
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(infinitePayPayload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (resp.ok) {
-        const data = await resp.json();
-        console.log('[InfinitePay API] Resposta oficial recebida da InfinitePay:', data);
-
-        checkoutId = data.checkout_id || data.id || data.data?.checkout_id || data.data?.id || '';
-        transactionId = data.transaction_id || data.data?.transaction_id || data.order_nsu || data.nsu || '';
-
-        // Extrai a URL oficial do checkout hosted
-        paymentUrl = data.url || data.checkout_url || data.payment_url || data.data?.url || data.data?.checkout_url || data.data?.payment_url || '';
-
-        const rawOfficialPix =
-          data.pix_code ||
-          data.brcode ||
-          data.br_code ||
-          data.pix?.code ||
-          data.pix?.brcode ||
-          data.point_of_sale?.pix ||
-          data.data?.pix_code ||
-          data.data?.brcode ||
-          data.pix_copy_paste ||
-          '';
-
-        if (rawOfficialPix && typeof rawOfficialPix === 'string') {
-          pixCode = rawOfficialPix.trim();
-        }
-
-        qrCodeUrl =
-          data.qr_code_url ||
-          data.brcode_url ||
-          data.pix?.qr_code_url ||
-          data.data?.qr_code_url ||
-          '';
-
-        break;
-      } else {
-        const errTxt = await resp.text();
-        console.warn(`[InfinitePay API] Endpoint ${endpoint} retornou status ${resp.status}:`, errTxt);
+  outer: for (const endpoint of INFINITEPAY_CHECKOUT_ENDPOINTS) {
+    for (const keyToUse of keyAttempts) {
+      const attempt = await postInfinitePayCheckoutLink(endpoint, fullPayload, keyToUse);
+      if (attempt.ok && isValidInfinitePayCheckoutUrl(attempt.url, cleanHandle)) {
+        hostedCheckoutUrl = attempt.url;
+        checkoutId = attempt.checkoutId;
+        transactionId = attempt.transactionId;
+        pixCode = attempt.pixCode;
+        qrCodeUrl = attempt.qrCodeUrl;
+        break outer;
       }
-    } catch (err: any) {
-      console.warn(`[InfinitePay API] Erro ao comunicar com ${endpoint}:`, err.message);
+
+      lastError = attempt.errorText || `Status ${attempt.status}`;
+      console.warn(`[InfinitePay API] Falha em ${endpoint} (status ${attempt.status}): ${lastError}`);
+
+      // Se a API rejeitou campos extras (ex: metadata), tenta o payload mínimo oficial
+      if (attempt.status === 400 || attempt.status === 422) {
+        const minAttempt = await postInfinitePayCheckoutLink(endpoint, minimalPayload, keyToUse);
+        if (minAttempt.ok && isValidInfinitePayCheckoutUrl(minAttempt.url, cleanHandle)) {
+          hostedCheckoutUrl = minAttempt.url;
+          checkoutId = minAttempt.checkoutId;
+          transactionId = minAttempt.transactionId;
+          pixCode = minAttempt.pixCode;
+          qrCodeUrl = minAttempt.qrCodeUrl;
+          break outer;
+        }
+        lastError = minAttempt.errorText || lastError;
+      }
+
+      // Só refaz sem chave se a chave enviada foi recusada por 401/403
+      if (keyToUse && attempt.status !== 401 && attempt.status !== 403) {
+        break;
+      }
     }
   }
 
-  // 2. FLUXO DIRETO DE PIX (SE DISPONÍVEL NA API):
-  // Força os parâmetros de pagamento direto Pix para evitar etapas desnecessárias
-  const pixQuery = 'payment_method=pix&default_payment_method=pix';
-  let hostedCheckoutUrl = paymentUrl;
-
-  if (hostedCheckoutUrl) {
-    if (!hostedCheckoutUrl.includes('payment_method=')) {
-      hostedCheckoutUrl += (hostedCheckoutUrl.includes('?') ? '&' : '?') + pixQuery;
-    }
-  } else {
-    hostedCheckoutUrl = `https://link.infinitepay.io/${cleanHandle}?amount=${amountInReais.toFixed(2)}&order_id=${orderId}&${pixQuery}&redirect_url=${encodeURIComponent(redirectUrl)}`;
+  // 5. NUNCA redireciona para https://link.infinitepay.io/<handle> sem valor definido!
+  if (!hostedCheckoutUrl) {
+    return res.status(502).json({
+      success: false,
+      code: 'CHECKOUT_LINK_FAILED',
+      error:
+        'Não foi possível gerar o link de pagamento com o valor exato do pacote na InfinitePay. Tente novamente em instantes ou chame o suporte no WhatsApp.',
+      order_id: orderId,
+      amount: amountInCents,
+      amount_reais: amountInReais,
+      reason: lastError || 'A API da InfinitePay não retornou uma URL de checkout válida.',
+    });
   }
 
-  if (!pixCode) {
-    pixCode = hostedCheckoutUrl;
-  }
-
-  console.log("CHECKOUT OFICIAL INFINITEPAY:", hostedCheckoutUrl);
-
-  // Gera o QR Code correspondente para redundância
-  if (!qrCodeUrl || (!qrCodeUrl.startsWith('data:') && !qrCodeUrl.startsWith('http'))) {
+  if (!qrCodeUrl && pixCode) {
     try {
       qrCodeUrl = await QRCode.toDataURL(pixCode, {
         errorCorrectionLevel: 'M',
@@ -1020,64 +1162,39 @@ app.post('/api/infinitepay/create-charge', async (req: Request, res: Response) =
         color: { dark: '#000000', light: '#ffffff' },
       });
     } catch {
-      qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=8&data=${encodeURIComponent(pixCode)}`;
+      qrCodeUrl = '';
     }
   }
 
-  if (!checkoutId) {
-    const timestamp = Date.now();
-    const randomHex = Math.random().toString(36).substring(2, 8).toUpperCase();
-    checkoutId = `chk_inf_${timestamp}_${randomHex}`;
-    transactionId = `tx_${orderId}_${randomHex}`;
-  }
+  const finalCheckoutId = checkoutId || orderId;
+  const finalTransactionId = transactionId || orderId;
 
-  // Atualiza ou salva o pedido na base de dados com o checkout_url e service_id
-  const existingIdx = cachedOrders.findIndex((p) => p.id === orderId || p.chave_pedido === orderId);
-  const orderRecord = {
-    id: orderId,
-    chave_pedido: order_key || `KEY-${orderId}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
-    cliente_whatsapp: cleanPhone,
-    cliente_instagram: cleanCustomerName.startsWith('@') ? cleanCustomerName : `@${cleanCustomerName}`,
-    pacote_id: String(package_id || 'pkg-dinamico'),
-    pacote_nome: cleanPackageName,
-    pacote_categoria: (pacote_categoria as any) || 'seguidores',
-    quantidade: cleanQuantity,
-    valor: amountInReais,
-    status_pagamento: 'Pendente',
-    status_smm: 'Pendente',
-    service_id: cleanServiceId,
-    checkout_id: checkoutId,
-    transaction_id: transactionId,
-    checkout_url: hostedCheckoutUrl,
-    pix_code: pixCode,
-    qr_code_url: qrCodeUrl,
-    data_hora: new Date().toLocaleString('pt-BR'),
-  };
-
-  if (existingIdx >= 0) {
-    cachedOrders[existingIdx] = {
-      ...cachedOrders[existingIdx],
-      ...orderRecord,
-      status_pagamento: cachedOrders[existingIdx].status_pagamento || 'Pendente',
+  const savedIdx = cachedOrders.findIndex((p) => p.id === orderId);
+  if (savedIdx >= 0) {
+    cachedOrders[savedIdx] = {
+      ...cachedOrders[savedIdx],
+      checkout_id: finalCheckoutId,
+      transaction_id: finalTransactionId,
+      checkout_url: hostedCheckoutUrl,
+      ...(pixCode ? { pix_code: pixCode } : {}),
+      ...(qrCodeUrl ? { qr_code_url: qrCodeUrl } : {}),
     };
-  } else {
-    cachedOrders.unshift(orderRecord as any);
+    saveOrdersToFile();
   }
-  saveOrdersToFile();
 
-  // Retorna checkout_url para redirecionamento imediato no frontend
+  console.log(`[InfinitePay API] Link oficial gerado com valor exato para #${orderId}: ${hostedCheckoutUrl}`);
+
   return res.json({
     success: true,
     checkout_url: hostedCheckoutUrl,
     url: hostedCheckoutUrl,
     redirect_url: redirectUrl,
-    checkout_id: checkoutId,
-    transaction_id: transactionId,
+    checkout_id: finalCheckoutId,
+    transaction_id: finalTransactionId,
     order_id: orderId,
-    pix_code: pixCode,
-    brcode: pixCode,
-    qr_code_url: qrCodeUrl,
-    brcode_url: qrCodeUrl,
+    order_nsu: orderId,
+    pix_code: pixCode || undefined,
+    qr_code_url: qrCodeUrl || undefined,
     amount: amountInCents,
     amount_reais: amountInReais,
     external_id: orderId,
@@ -1122,11 +1239,13 @@ async function handleInfinitePayStatusCheck(identifier: string, apiKeyFromReques
   let isPaid = false;
 
   // 2. Consulta oficial na API da InfinitePay utilizando checkout_id ou transaction_id
-  if (apiKey && apiKey.trim() && !apiKey.startsWith('inf_live_89a72b14c3e809df')) {
+  const effectiveCheckKey =
+    sanitizeInfinitePayKey(process.env.INFINITEPAY_API_KEY) || sanitizeInfinitePayKey(apiKey);
+  if (effectiveCheckKey) {
     const targetId = existingOrder?.checkout_id || existingOrder?.transaction_id || cleanId;
     const urlsToTry = [
+      `https://api.checkout.infinitepay.io/links/${encodeURIComponent(targetId)}`,
       `https://api.infinitepay.io/v2/checkouts/${encodeURIComponent(targetId)}`,
-      `https://api.checkout.infinitepay.io/links/${encodeURIComponent(targetId)}`
     ];
 
     for (const url of urlsToTry) {
@@ -1137,9 +1256,9 @@ async function handleInfinitePayStatusCheck(identifier: string, apiKeyFromReques
         const resp = await fetch(url, {
           method: 'GET',
           headers: {
-            'Accept': 'application/json',
-            'Authorization': apiKey.startsWith('Bearer ') ? apiKey : `Bearer ${apiKey}`,
-            'X-Api-Key': apiKey.replace(/^Bearer\s+/i, '')
+            Accept: 'application/json',
+            Authorization: `Bearer ${effectiveCheckKey}`,
+            'X-Api-Key': effectiveCheckKey,
           },
           signal: controller.signal
         });
@@ -1285,10 +1404,17 @@ app.post('/api/infinitepay/verify-pix', (req: Request, res: Response) => {
 // Função auxiliar para disparar ordem na Up Mídias
 async function dispatchUpMidiasOrder(order: any, customApiKey?: string) {
   const service = String(order.service_id || order.serviceId || '101');
-  const cleanInsta = String(order.cliente_instagram || 'cliente').replace('@', '').trim();
-  const targetLink = `https://instagram.com/${cleanInsta}`;
+  const formattedTarget = formatInstagramTarget(order.cliente_instagram || 'cliente');
+  const targetLink = formattedTarget.link || 'https://instagram.com/cliente';
   const quantity = String(order.quantidade || 100);
-  const apiKey = customApiKey || process.env.UPMIDIAS_API_KEY || 'up_live_key_default';
+  const apiKey = String(customApiKey || process.env.UPMIDIAS_API_KEY || '').trim();
+
+  if (!apiKey) {
+    console.warn(`[Up Mídias API] Chave API não configurada para o pedido #${order.id}.`);
+    order.status_smm = 'Pendente';
+    order.mensagem_erro = 'Chave API Up Mídias não configurada.';
+    return;
+  }
 
   console.log(`[Up Mídias API] Disparando ordem: Pedido #${order.id}, Service #${service}, Link: ${targetLink}, Quantidade: ${quantity}`);
 
@@ -1332,20 +1458,27 @@ async function dispatchUpMidiasOrder(order: any, customApiKey?: string) {
 }
 
 // 3. WEBHOOK DE PROCESSAMENTO AUTOMÁTICO (RETORNO DO PAGAMENTO INFINITEPAY)
-app.all(['/api/webhook/infinitepay', '/api/webhook/infinitepay/callback'], async (req: Request, res: Response) => {
+app.all(
+  ['/api/webhook/infinitepay', '/api/webhook/infinitepay/callback', '/api/infinitepay/webhook'],
+  async (req: Request, res: Response) => {
   const payload = req.method === 'GET' ? req.query : req.body || {};
-  console.log('[Webhook InfinitePay] Evento recebido:', JSON.stringify(payload));
+  console.log('[Webhook InfinitePay] Evento recebido para pedido:', payload.order_nsu || payload.order_id || payload.external_id || 'desconhecido');
 
   const orderId =
+    payload.order_nsu ||
     payload.order_id ||
     payload.orderId ||
     payload.external_id ||
     payload.metadata?.order_id ||
+    payload.data?.order_nsu ||
     payload.data?.metadata?.order_id ||
     payload.data?.order_id ||
     payload.data?.external_id ||
+    payload.invoice_slug ||
+    payload.slug ||
     payload.id ||
     payload.data?.id ||
+    req.query.order_nsu ||
     req.query.order_id;
 
   const rawStatus = String(

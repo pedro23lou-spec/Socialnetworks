@@ -12,6 +12,7 @@ import {
 import confetti from 'canvas-confetti';
 import { Pedido } from '../types';
 import { getSavedPedidos } from '../services/ordersService';
+import { formatInstagramTarget } from '../utils/infinitePayValidator';
 
 interface SuccessPageProps {
   onGoHome: () => void;
@@ -21,17 +22,22 @@ export const SuccessPage: React.FC<SuccessPageProps> = ({ onGoHome }) => {
   const [order, setOrder] = useState<Pedido | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Extract order_id from URL query params
+  // Extract order_id (or InfinitePay's order_nsu) from URL query params
   const queryParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-  const orderIdFromUrl = queryParams?.get('order_id') || queryParams?.get('orderId') || '';
+  const orderIdFromUrl =
+    queryParams?.get('order_id') ||
+    queryParams?.get('orderId') ||
+    queryParams?.get('order_nsu') ||
+    '';
 
   const loadOrder = async () => {
     let matchedOrder: Pedido | null = null;
 
     if (orderIdFromUrl) {
       try {
-        const res = await fetch(`/api/pedidos/${orderIdFromUrl}`);
-        if (res.ok) {
+        const res = await fetch(`/api/pedidos/${encodeURIComponent(orderIdFromUrl)}`);
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.toLowerCase().includes('application/json')) {
           const data = await res.json();
           if (data.success && data.pedido) {
             matchedOrder = data.pedido;
@@ -79,10 +85,14 @@ export const SuccessPage: React.FC<SuccessPageProps> = ({ onGoHome }) => {
     // Silent periodic refresh
     const interval = setInterval(() => {
       if (orderIdFromUrl) {
-        fetch(`/api/pedidos/${orderIdFromUrl}`)
-          .then((r) => r.json())
+        fetch(`/api/pedidos/${encodeURIComponent(orderIdFromUrl)}`)
+          .then((r) => {
+            const ct = r.headers.get('content-type') || '';
+            if (!r.ok || !ct.toLowerCase().includes('application/json')) return null;
+            return r.json();
+          })
           .then((data) => {
-            if (data.success && data.pedido) {
+            if (data?.success && data.pedido) {
               setOrder(data.pedido);
             }
           })
@@ -93,8 +103,8 @@ export const SuccessPage: React.FC<SuccessPageProps> = ({ onGoHome }) => {
     return () => clearInterval(interval);
   }, [orderIdFromUrl]);
 
-  const cleanHandle = order?.cliente_instagram?.replace('@', '') || 'perfil';
-  const targetInstagramUrl = `https://instagram.com/${cleanHandle}`;
+  const formattedTarget = formatInstagramTarget(order?.cliente_instagram || 'instagram');
+  const targetInstagramUrl = formattedTarget.link || 'https://instagram.com';
   const whatsappHelpUrl = `https://wa.me/5541991945636?text=${encodeURIComponent(
     `Olá! Meu Pix foi confirmado para o pedido #${order?.id || orderIdFromUrl || ''} (${order?.pacote_nome || ''}). Gostaria de acompanhar a entrega.`
   )}`;
@@ -139,6 +149,15 @@ export const SuccessPage: React.FC<SuccessPageProps> = ({ onGoHome }) => {
           {/* Clean Order Breakdown */}
           {!isLoading && (
             <div className="p-4 sm:p-5 rounded-2xl bg-slate-900/90 border border-slate-800 text-left text-xs sm:text-sm space-y-3">
+              {(order?.id || orderIdFromUrl) && (
+                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+                  <span className="text-slate-400">Pedido:</span>
+                  <span className="font-bold text-purple-300 font-mono">
+                    #{order?.id || orderIdFromUrl}
+                  </span>
+                </div>
+              )}
+
               <div className="flex items-center justify-between pb-2 border-b border-slate-800">
                 <span className="text-slate-400">Pacote:</span>
                 <span className="font-bold text-white text-right">

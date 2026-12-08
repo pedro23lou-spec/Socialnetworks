@@ -8,16 +8,42 @@ import {
   MessageCircle,
   Instagram,
   ShieldCheck,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { savePedido, updatePedido } from '../services/supabaseService';
 import { getSavedSmmConfig, sendOrderToSmm } from '../services/smmService';
+import {
+  formatInstagramTarget,
+  isValidInfinitePayCheckoutUrl,
+  sanitizeInfinitePayHandle,
+  sanitizeInfinitePayKey,
+  toAmountInCents,
+} from '../utils/infinitePayValidator';
 
 interface CheckoutModalProps {
   packageItem: PackageItem | null;
   isOpen: boolean;
   onClose: () => void;
   infinitePayConfig?: InfinitePayConfig;
+}
+
+function isJsonResponse(res: Response): boolean {
+  const ct = res.headers.get('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
+}
+
+function openExternalCheckoutLink(url: string): void {
+  if (typeof document === 'undefined') return;
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -33,6 +59,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [email, setEmail] = useState('');
 
   const [formValidationError, setFormValidationError] = useState<string | null>(null);
+  const [checkoutErrorDetail, setCheckoutErrorDetail] = useState<string | null>(null);
 
   // Order Identifiers
   const [orderId, setOrderId] = useState('');
@@ -52,6 +79,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       verifiedRef.current = false;
 
       setFormValidationError(null);
+      setCheckoutErrorDetail(null);
 
       const randomNum = Math.floor(100000 + Math.random() * 900000);
       const generatedOrderId = `INF-${randomNum}`;
@@ -75,12 +103,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         const queryParams = new URLSearchParams({
           order_id: orderId,
         });
-        if (infinitePayConfig?.apiKey) {
-          queryParams.append('apiKey', infinitePayConfig.apiKey);
+        const cleanApiKey = sanitizeInfinitePayKey(infinitePayConfig?.apiKey);
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (cleanApiKey) {
+          headers['X-Api-Key'] = cleanApiKey;
         }
 
-        const res = await fetch(`/api/infinitepay/check-status?${queryParams.toString()}`);
-        if (!res.ok) return;
+        const res = await fetch(`/api/infinitepay/check-status?${queryParams.toString()}`, {
+          headers,
+        });
+        if (!res.ok || !isJsonResponse(res)) return;
 
         const data = await res.json();
         const isPaid =
@@ -109,6 +141,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const handleTargetInputChange = (val: string) => {
     setProfileOrUrl(val);
     setFormValidationError(null);
+    setCheckoutErrorDetail(null);
   };
 
   if (!isOpen || !packageItem) return null;
@@ -126,27 +159,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
     setWhatsapp(value);
     setFormValidationError(null);
+    setCheckoutErrorDetail(null);
   };
 
   const isFollowers = packageItem.category === 'seguidores';
   const trimmedTarget = profileOrUrl.trim();
-  const isFullUrl =
-    /^https?:\/\//i.test(trimmedTarget) ||
-    trimmedTarget.toLowerCase().includes('instagram.com/') ||
-    trimmedTarget.toLowerCase().includes('instagr.am/');
-  const targetHandleDisplay = isFullUrl
-    ? trimmedTarget
-    : trimmedTarget
-    ? trimmedTarget.startsWith('@')
-      ? trimmedTarget
-      : `@${trimmedTarget}`
-    : '';
+  const formattedTarget = formatInstagramTarget(trimmedTarget);
+  const targetHandleDisplay = formattedTarget.display;
   const canProceedToBuy = Boolean(trimmedTarget.length > 0);
+  const formattedPrice = packageItem.price.toFixed(2).replace('.', ',');
 
-  // Form Submit: Creates checkout and opens payment page in a new tab
+  // Form Submit: Persists pending order first, generates exact-amount InfinitePay checkout link,
+  // and NEVER falls back to the bare https://link.infinitepay.io/<handle> (R$ 0,00) page.
   const handleGeneratePix = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormValidationError(null);
+    setCheckoutErrorDetail(null);
 
     if (!trimmedTarget) {
       setFormValidationError('Por favor, informe seu @perfil ou o link da publicação.');
@@ -158,93 +186,131 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       return;
     }
 
+    const amountCents = toAmountInCents(packageItem.price);
+    if (!amountCents) {
+      setFormValidationError(
+        'O valor deste pacote é inválido. Recarregue a página ou escolha outro pacote.'
+      );
+      return;
+    }
+
     setIsCreatingCharge(true);
 
-    const targetHandle = targetHandleDisplay;
-    const cleanHandle =
-      String(infinitePayConfig?.handle || 'socialnetworks').replace(/[$@]/g, '').trim() ||
-      'socialnetworks';
+    const cleanHandle = sanitizeInfinitePayHandle(infinitePayConfig?.handle, 'socialnetworks');
+    const cleanApiKey = sanitizeInfinitePayKey(infinitePayConfig?.apiKey);
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const returnRedirectUrl = `${origin}/sucesso?order_id=${orderId}`;
+    const returnRedirectUrl = `${origin}/sucesso?order_id=${encodeURIComponent(orderId)}`;
+    const serviceId = packageItem.serviceId || '101';
+
+    // 1. Save pending order BEFORE requesting/opening checkout so Up Mídias automation
+    //    always has the order ID, package, client target (@ or URL), and exact amount.
+    const initialPedido: Pedido = {
+      id: orderId,
+      chave_pedido: orderKey,
+      cliente_whatsapp: whatsapp,
+      cliente_instagram: targetHandleDisplay,
+      pacote_id: packageItem.id,
+      pacote_nome: packageItem.name,
+      pacote_categoria: packageItem.category,
+      quantidade: packageItem.quantity,
+      valor: Number((amountCents / 100).toFixed(2)),
+      status_pagamento: 'Pendente',
+      status_smm: 'Pendente',
+      checkout_id: orderId,
+      transaction_id: orderId,
+      service_id: serviceId,
+      data_hora: new Date().toLocaleString('pt-BR'),
+    };
 
     try {
+      await savePedido(initialPedido);
+    } catch {
+      // savePedido already persists locally even if remote sync fails
+    }
+
+    try {
+      const requestHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      };
+      if (cleanApiKey) {
+        requestHeaders['X-Api-Key'] = cleanApiKey;
+      }
+
       const chargeRes = await fetch('/api/infinitepay/create-charge', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: requestHeaders,
         body: JSON.stringify({
           handle: cleanHandle,
-          amount: packageItem.price,
+          amount: Number((amountCents / 100).toFixed(2)),
+          amount_cents: amountCents,
           order_id: orderId,
+          order_nsu: orderId,
+          order_key: orderKey,
           external_id: orderId,
           redirect_url: returnRedirectUrl,
-          service_id: packageItem.serviceId || '101',
+          service_id: serviceId,
           package_id: packageItem.id,
           package_name: packageItem.name,
+          pacote_categoria: packageItem.category,
           quantity: packageItem.quantity,
           customer: {
-            name: targetHandle,
+            name: targetHandleDisplay,
             whatsapp: whatsapp.replace(/\D/g, ''),
-            instagram: targetHandle,
+            instagram: targetHandleDisplay,
             email,
           },
-          apiKey: infinitePayConfig?.apiKey,
         }),
       });
 
+      if (!isJsonResponse(chargeRes)) {
+        setFormValidationError(
+          `Não foi possível gerar o link de pagamento de R$ ${formattedPrice}. O serviço de checkout está indisponível no momento.`
+        );
+        setCheckoutErrorDetail(
+          'Tente novamente em alguns segundos. Não abrimos o link genérico para evitar erro no valor do pagamento.'
+        );
+        return;
+      }
+
       const chargeData = await chargeRes.json();
-      const pixDirectQuery = 'payment_method=pix&default_payment_method=pix';
-      let targetCheckoutUrl =
-        chargeData.checkout_url ||
-        chargeData.url ||
-        chargeData.payment_url ||
-        `https://link.infinitepay.io/${cleanHandle}?amount=${packageItem.price}&order_id=${orderId}&${pixDirectQuery}&redirect_url=${encodeURIComponent(
-          returnRedirectUrl
-        )}`;
+      const candidateUrl =
+        chargeData?.checkout_url || chargeData?.url || chargeData?.payment_url || '';
 
-      if (targetCheckoutUrl && !targetCheckoutUrl.includes('payment_method=')) {
-        targetCheckoutUrl += (targetCheckoutUrl.includes('?') ? '&' : '?') + pixDirectQuery;
+      if (
+        !chargeRes.ok ||
+        !chargeData?.success ||
+        !isValidInfinitePayCheckoutUrl(candidateUrl, cleanHandle)
+      ) {
+        setFormValidationError(
+          chargeData?.error ||
+            `Não foi possível gerar a cobrança de R$ ${formattedPrice} na InfinitePay. Tente novamente.`
+        );
+        setCheckoutErrorDetail(
+          'Por segurança, o redirecionamento foi bloqueado para que você não precise digitar o valor manualmente.'
+        );
+        return;
       }
 
-      setHostedCheckoutUrl(targetCheckoutUrl);
+      // 2. Persist generated checkout URL & identifiers onto the saved order
+      await updatePedido(orderId, {
+        checkout_id: String(chargeData.checkout_id || orderId),
+        transaction_id: String(chargeData.transaction_id || orderId),
+        checkout_url: candidateUrl,
+      });
 
-      // Save initial pending order to database
-      const initialPedido: Pedido = {
-        id: orderId,
-        chave_pedido: orderKey,
-        cliente_whatsapp: whatsapp,
-        cliente_instagram: targetHandle,
-        pacote_id: packageItem.id,
-        pacote_nome: packageItem.name,
-        pacote_categoria: packageItem.category,
-        quantidade: packageItem.quantity,
-        valor: packageItem.price,
-        status_pagamento: 'Pendente',
-        status_smm: 'Pendente',
-        checkout_id: chargeData.checkout_id || orderId,
-        transaction_id: chargeData.transaction_id || orderId,
-        checkout_url: targetCheckoutUrl,
-        service_id: packageItem.serviceId || '101',
-        data_hora: new Date().toLocaleString('pt-BR'),
-      };
-      savePedido(initialPedido);
-
-      // Switch to clean monitoring modal
+      setHostedCheckoutUrl(candidateUrl);
       setStep('redirecting');
 
-      // Open checkout in new tab
-      if (typeof window !== 'undefined') {
-        window.open(targetCheckoutUrl, '_blank');
-      }
+      // 3. Open the exact-amount hosted checkout URL in a new tab (with visible fallback link in modal)
+      openExternalCheckoutLink(candidateUrl);
     } catch {
-      const fallbackCheckoutUrl = `https://link.infinitepay.io/${cleanHandle}?amount=${packageItem.price}&order_id=${orderId}&payment_method=pix&default_payment_method=pix&redirect_url=${encodeURIComponent(
-        returnRedirectUrl
-      )}`;
-      setHostedCheckoutUrl(fallbackCheckoutUrl);
-      setStep('redirecting');
-
-      if (typeof window !== 'undefined') {
-        window.open(fallbackCheckoutUrl, '_blank');
-      }
+      setFormValidationError(
+        `Falha de conexão ao gerar o link de pagamento de R$ ${formattedPrice}. Verifique sua internet e tente novamente.`
+      );
+      setCheckoutErrorDetail(
+        'Por segurança, não abrimos o link genérico sem valor definido.'
+      );
     } finally {
       setIsCreatingCharge(false);
     }
@@ -260,11 +326,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       // safe fallback
     }
 
-    const targetLink = /^https?:\/\//i.test(trimmedTarget)
-      ? trimmedTarget
-      : isFullUrl
-      ? `https://${trimmedTarget}`
-      : `https://instagram.com/${trimmedTarget.replace(/^@+/, '')}`;
+    const targetLink = formattedTarget.link;
 
     // Update order status in local/cloud storage
     await updatePedido(orderId, {
@@ -297,12 +359,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     // Ping backend webhook
     try {
-      await fetch('/api/webhook/infinitepay', {
+      await fetch('/api/infinitepay/webhook', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           event: 'pix.received',
           order_id: orderId,
+          order_nsu: orderId,
           orderKey,
           amount: packageItem.price,
           smmConfig,
@@ -313,8 +376,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   };
 
-
   const whatsappSupportUrl = `https://wa.me/5541991945636?text=${encodeURIComponent(
+    `Olá! Preciso de ajuda com o pedido #${orderId} (${packageItem.name} - R$ ${formattedPrice}) para ${targetHandleDisplay || 'meu perfil'}.`
+  )}`;
+
+  const whatsappConfirmedUrl = `https://wa.me/5541991945636?text=${encodeURIComponent(
     `Olá! Meu Pix foi confirmado. Meu pedido é #${orderId} (${packageItem.name}) para ${targetHandleDisplay}.`
   )}`;
 
@@ -334,6 +400,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
             aria-label="Fechar"
@@ -354,13 +421,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     {packageItem.category} · {packageItem.quantity.toLocaleString('pt-BR')} itens
                   </div>
                   <div className="text-sm font-bold text-white mt-0.5">{packageItem.name}</div>
-                  <div className="text-xs text-slate-400">Entrega rápida e automática</div>
+                  <div className="text-xs text-slate-400">
+                    Pedido <span className="font-mono text-slate-300">#{orderId}</span> · Entrega automática
+                  </div>
                 </div>
 
                 <div className="text-right shrink-0">
-                  <div className="text-[11px] text-slate-400">Total</div>
-                  <div className="text-lg sm:text-xl font-extrabold text-emerald-400 font-mono">
-                    R$ {packageItem.price.toFixed(2).replace('.', ',')}
+                  <div className="text-[11px] text-slate-400">Total exato</div>
+                  <div className="text-lg sm:text-xl font-extrabold text-emerald-400 font-mono tabular-nums">
+                    R$ {formattedPrice}
                   </div>
                 </div>
               </div>
@@ -411,10 +480,34 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   />
                 </div>
 
-                {/* Inline Validation Error */}
+                {/* Inline Validation / Checkout Generation Error */}
                 {formValidationError && (
-                  <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs">
-                    {formValidationError}
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs space-y-2"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-semibold leading-snug">{formValidationError}</p>
+                        {checkoutErrorDetail && (
+                          <p className="text-rose-200/80 leading-snug">{checkoutErrorDetail}</p>
+                        )}
+                      </div>
+                    </div>
+                    {checkoutErrorDetail && (
+                      <div className="pl-6 pt-0.5">
+                        <a
+                          href={whatsappSupportUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 font-semibold underline"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Falar com o suporte no WhatsApp</span>
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -431,13 +524,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   {isCreatingCharge ? (
                     <>
                       <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
-                      <span>Abrindo pagamento...</span>
+                      <span>Gerando cobrança de R$ {formattedPrice}...</span>
+                    </>
+                  ) : checkoutErrorDetail ? (
+                    <>
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Tentar novamente · R$ {formattedPrice}</span>
                     </>
                   ) : (
                     <>
-                      <span>
-                        {`Ir para o Pagamento · R$ ${packageItem.price.toFixed(2).replace('.', ',')}`}
-                      </span>
+                      <span>{`Ir para o Pagamento · R$ ${formattedPrice}`}</span>
                       <ArrowRight className="w-4 h-4" />
                     </>
                   )}
@@ -450,15 +546,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           {step === 'redirecting' && (
             <div className="space-y-6 text-center py-4 px-2">
               {/* Resumo Direto do Pacote */}
-              <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center justify-between">
-                <div className="text-left">
-                  <div className="text-xs text-slate-400 font-medium">Pacote Selecionado</div>
-                  <div className="text-base font-bold text-white mt-0.5">{packageItem.name}</div>
+              <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-3">
+                <div className="text-left min-w-0">
+                  <div className="text-xs text-slate-400 font-medium">
+                    Pedido <span className="font-mono text-purple-300">#{orderId}</span>
+                  </div>
+                  <div className="text-base font-bold text-white mt-0.5 truncate">
+                    {packageItem.name}
+                  </div>
+                  <div className="text-xs text-slate-400 truncate font-mono">
+                    {targetHandleDisplay}
+                  </div>
                 </div>
-                <div className="text-right">
+                <div className="text-right shrink-0">
                   <div className="text-xs text-slate-400 font-medium">Valor</div>
-                  <div className="text-xl font-extrabold text-emerald-400 font-mono">
-                    R$ {packageItem.price.toFixed(2).replace('.', ',')}
+                  <div className="text-xl font-extrabold text-emerald-400 font-mono tabular-nums">
+                    R$ {formattedPrice}
                   </div>
                 </div>
               </div>
@@ -468,13 +571,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="w-7 h-7 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
               </div>
 
-              {/* Aviso Simples e Direto Requisitado */}
+              {/* Aviso Simples e Direto */}
               <div className="space-y-1.5 max-w-sm mx-auto">
                 <h4 className="text-base font-bold text-white">
-                  Página de pagamento aberta em uma nova aba!
+                  Link de pagamento gerado com valor exato!
                 </h4>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Assim que o Pix for concluído, seu pedido será enviado automaticamente.
+                  Se a aba da InfinitePay não abriu automaticamente, clique no botão abaixo. Assim que o Pix for aprovado, seu pedido será enviado automaticamente.
                 </p>
               </div>
 
@@ -486,14 +589,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   rel="noopener noreferrer"
                   className="w-full py-3.5 px-5 rounded-xl font-bold text-sm sm:text-base text-slate-950 bg-gradient-to-r from-emerald-400 via-teal-300 to-green-400 hover:from-emerald-300 hover:to-green-300 shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 transition-all cursor-pointer"
                 >
-                  <span>👉 Ir para a Tela de Pagamento</span>
+                  <span>Pagar R$ {formattedPrice} na InfinitePay</span>
                   <ExternalLink className="w-4 h-4 shrink-0" />
                 </a>
 
                 <button
                   type="button"
                   onClick={() => setStep('form')}
-                  className="text-xs text-slate-500 hover:text-slate-300 underline cursor-pointer transition-colors"
+                  className="text-xs text-slate-400 hover:text-slate-200 underline cursor-pointer transition-colors"
                 >
                   Voltar ou alterar dados
                 </button>
@@ -509,36 +612,42 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <Check className="w-8 h-8 stroke-[3]" />
               </div>
 
-              {/* Mensagem Limpa e Comemorativa Requisitada */}
+              {/* Mensagem Limpa e Comemorativa */}
               <div className="space-y-2">
                 <h4 className="text-2xl font-extrabold text-white">Pagamento Confirmado!</h4>
                 <p className="text-sm font-semibold text-emerald-400">
-                  Seu pedido já está sendo entregue.
+                  Seu pedido #{orderId} já está sendo entregue.
                 </p>
               </div>
 
               {/* Resumo Direto */}
               <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 text-left text-xs sm:text-sm space-y-2.5">
                 <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+                  <span className="text-slate-400">Pedido:</span>
+                  <span className="font-bold text-white font-mono">#{orderId}</span>
+                </div>
+                <div className="flex justify-between items-center pb-2 border-b border-slate-800">
                   <span className="text-slate-400">Pacote:</span>
                   <span className="font-bold text-white">{packageItem.name}</span>
                 </div>
                 <div className="flex justify-between items-center pb-2 border-b border-slate-800">
                   <span className="text-slate-400">Valor Pago:</span>
-                  <span className="font-extrabold text-emerald-400 font-mono">
-                    R$ {packageItem.price.toFixed(2).replace('.', ',')}
+                  <span className="font-extrabold text-emerald-400 font-mono tabular-nums">
+                    R$ {formattedPrice}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-slate-400">Destino:</span>
-                  <span className="font-bold text-purple-300 font-mono">{targetHandleDisplay}</span>
+                  <span className="font-bold text-purple-300 font-mono truncate max-w-[210px]">
+                    {targetHandleDisplay}
+                  </span>
                 </div>
               </div>
 
               {/* Botões Limpos */}
               <div className="pt-2 space-y-2.5">
                 <a
-                  href={whatsappSupportUrl}
+                  href={whatsappConfirmedUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold text-xs sm:text-sm text-white bg-[#25D366] hover:bg-[#20ba59] shadow-md transition-all cursor-pointer"

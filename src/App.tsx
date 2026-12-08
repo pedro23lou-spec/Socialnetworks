@@ -13,6 +13,7 @@ import { AdminLoginView } from './components/AdminLoginView';
 import { SuccessPage } from './components/SuccessPage';
 import { WhatsAppFloatingButton } from './components/WhatsAppFloatingButton';
 import { logoutAdminSession } from './services/adminAuthService';
+import { sanitizeInfinitePayHandle, sanitizeInfinitePayKey } from './utils/infinitePayValidator';
 
 const STORAGE_KEY = 'social_networks_packages_v3';
 const INFINITEPAY_STORAGE_KEY = 'social_networks_infinitepay_v1';
@@ -24,9 +25,9 @@ const DEFAULT_INFINITEPAY_CONFIG: InfinitePayConfig = {
   handle: 'socialnetworks',
   pixKey: '45.123.456/0001-90',
   pixKeyType: 'cnpj',
-  apiKey: 'inf_live_89a72b14c3e809df',
-  webhookSecret: 'whsec_98214fa76bc1209e',
-  paymentLinkUrl: 'https://link.infinitepay.io/socialnetworks',
+  apiKey: '',
+  webhookSecret: '',
+  paymentLinkUrl: '',
   checkoutMode: 'modal_qr',
   autoVerifyEnabled: true,
   autoVerifySeconds: 12,
@@ -84,8 +85,16 @@ function MainApp() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
-          const cleanH = String(parsed.handle || 'socialnetworks').replace(/[$@]/g, '').trim() || 'socialnetworks';
-          return { ...DEFAULT_INFINITEPAY_CONFIG, ...parsed, handle: cleanH };
+          const cleanH = sanitizeInfinitePayHandle(parsed.handle, 'socialnetworks');
+          const cleanApiKey = sanitizeInfinitePayKey(parsed.apiKey);
+          const cleanWebhookSecret = sanitizeInfinitePayKey(parsed.webhookSecret);
+          return {
+            ...DEFAULT_INFINITEPAY_CONFIG,
+            ...parsed,
+            handle: cleanH,
+            apiKey: cleanApiKey,
+            webhookSecret: cleanWebhookSecret,
+          };
         }
       }
     } catch {
@@ -103,12 +112,18 @@ function MainApp() {
     }
   }, [infinitePayConfig]);
 
-  // Customer Success Page Route Detection (/sucesso?order_id=...)
+  // Customer Success Page Route Detection (/sucesso?order_id=... or ?order_nsu=...)
   const [isSuccessRoute, setIsSuccessRoute] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       const p = window.location.pathname;
       const s = window.location.search;
-      return p === '/sucesso' || p.startsWith('/sucesso') || s.includes('view=sucesso') || s.includes('order_id=');
+      return (
+        p === '/sucesso' ||
+        p.startsWith('/sucesso') ||
+        s.includes('view=sucesso') ||
+        s.includes('order_id=') ||
+        s.includes('order_nsu=')
+      );
     }
     return false;
   });
@@ -125,7 +140,12 @@ function MainApp() {
       const p = window.location.pathname.toLowerCase().replace(/\/+$/, '');
       const s = window.location.search;
 
-      const isSucc = p === '/sucesso' || p.startsWith('/sucesso/') || s.includes('view=sucesso') || s.includes('order_id=');
+      const isSucc =
+        p === '/sucesso' ||
+        p.startsWith('/sucesso/') ||
+        s.includes('view=sucesso') ||
+        s.includes('order_id=') ||
+        s.includes('order_nsu=');
       setIsSuccessRoute(isSucc);
 
       const isAdm = isAdmRoutePath();
