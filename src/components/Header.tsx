@@ -1,23 +1,11 @@
 import React from 'react';
-import { Sparkles, LayoutDashboard, Store, ShieldCheck, Zap } from 'lucide-react';
+import { ShieldCheck, Zap } from 'lucide-react';
 
 interface HeaderProps {
-  currentView: 'client' | 'admin';
-  onViewChange: (view: 'client' | 'admin') => void;
-  activePackagesCount: number;
-  totalPackagesCount: number;
-  onLogout?: () => void;
-  onGoToAdmin?: () => void;
+  onGoHome: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({
-  currentView,
-  onViewChange,
-  activePackagesCount,
-  totalPackagesCount,
-  onLogout,
-  onGoToAdmin,
-}) => {
+export const Header: React.FC<HeaderProps> = ({ onGoHome }) => {
   return (
     <header className="sticky top-0 z-40 w-full bg-[#090D16]/90 backdrop-blur-md border-b border-slate-800/80 transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -26,8 +14,8 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Logo & Brand Zone */}
           <div className="flex items-center gap-3">
             <button
-              onClick={() => onViewChange('client')}
-              className="flex items-center gap-2.5 group text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded-lg p-1 -m-1"
+              onClick={onGoHome}
+              className="flex items-center gap-2.5 group text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded-lg p-1 -m-1 cursor-pointer"
             >
               <div className="relative flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-purple-600 via-indigo-600 to-cyan-400 p-[1.5px] shadow-lg shadow-purple-950/40 group-hover:scale-105 transition-transform">
                 <div className="w-full h-full bg-[#0A0E1A] rounded-[10px] flex items-center justify-center">
@@ -56,52 +44,12 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </div>
 
-          {/* Action Zone: Customer Trust Badges + Temporary Ir para ADM Button */}
+          {/* Action Zone: Customer Trust Badge Only (100% clean public header) */}
           <div className="flex items-center gap-2 sm:gap-3">
-            {currentView === 'client' ? (
-              <div className="flex items-center gap-2 sm:gap-3">
-                <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/90 border border-slate-800 text-xs font-semibold text-slate-300 shadow-sm">
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  <span>Pix 24h · 100% Seguro</span>
-                </div>
-
-                {onGoToAdmin && (
-                  <button
-                    onClick={onGoToAdmin}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-md shadow-purple-950/40 border border-purple-400/30 transition-all cursor-pointer"
-                    title="Acessar Painel ADM (/painel-privado-7782)"
-                  >
-                    <LayoutDashboard className="w-3.5 h-3.5 text-purple-200" />
-                    <span>Ir para ADM</span>
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 sm:gap-3">
-                <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-300 text-xs font-bold">
-                  <LayoutDashboard className="w-3.5 h-3.5" />
-                  <span>Modo ADM</span>
-                </span>
-                
-                <button
-                  onClick={() => onViewChange('client')}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
-                >
-                  <Store className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Ver Loja</span>
-                </button>
-
-                {onLogout && (
-                  <button
-                    onClick={onLogout}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:text-white bg-rose-950/60 hover:bg-rose-900/80 border border-rose-800/60 rounded-lg transition-colors cursor-pointer"
-                    title="Encerrar Sessão"
-                  >
-                    <span>Sair</span>
-                  </button>
-                )}
-              </div>
-            )}
+            <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/90 border border-slate-800 text-xs font-semibold text-slate-300 shadow-sm">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>Pix 24h · 100% Seguro</span>
+            </div>
           </div>
 
         </div>

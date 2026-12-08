@@ -1,5 +1,5 @@
 import React from 'react';
-import { Zap, ShieldCheck, Lock, ExternalLink, LayoutDashboard, QrCode } from 'lucide-react';
+import { Zap, ShieldCheck, Lock } from 'lucide-react';
 
 interface FooterProps {
   // Footer 100% limpo sem links administrativos
@@ -8,7 +8,7 @@ interface FooterProps {
 export const Footer: React.FC<FooterProps> = () => {
   return (
     <footer className="bg-[#060910] border-t border-slate-900 text-slate-400 text-xs">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-24 sm:pt-14 sm:pb-20">
         
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8 mb-10">
           
