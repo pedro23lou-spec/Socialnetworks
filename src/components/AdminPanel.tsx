@@ -22,7 +22,7 @@ import { AdminMobileNav } from './admin/AdminMobileNav';
 import { DashboardSection } from './admin/DashboardSection';
 import { PackagesSection } from './admin/PackagesSection';
 import { OrdersSection } from './admin/OrdersSection';
-import { SettingsSection } from './admin/SettingsSection';
+import { SettingsSection, SettingsSubTab } from './admin/SettingsSection';
 import { OrderDetailsModal } from './admin/OrderDetailsModal';
 import { LogoutConfirmModal } from './admin/LogoutConfirmModal';
 
@@ -34,6 +34,7 @@ interface AdminPanelProps {
   onResetDefaults: () => void;
   onGoToStore: () => void;
   onLogout?: () => void;
+  onRequireReauth?: () => void;
   infinitePayConfig: InfinitePayConfig;
   onUpdateInfinitePayConfig: (config: InfinitePayConfig) => void;
 }
@@ -46,6 +47,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onResetDefaults,
   onGoToStore,
   onLogout,
+  onRequireReauth,
   infinitePayConfig,
   onUpdateInfinitePayConfig,
 }) => {
@@ -55,7 +57,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
 
   // SubTab for Settings when navigating from quick actions
-  const [settingsSubTab, setSettingsSubTab] = useState<'smm' | 'pix' | 'supabase'>('smm');
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('smm');
 
   // Open creation form flag when navigated from Dashboard "Criar Pacote"
   const [openPackageFormOnLoad, setOpenPackageFormOnLoad] = useState(false);
@@ -296,7 +298,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setOpenPackageFormOnLoad(true);
   };
 
-  const handleNavigateToSettingsSubTab = (sub: 'smm' | 'pix' | 'supabase') => {
+  const handleNavigateToSettingsSubTab = (sub: SettingsSubTab) => {
     setSettingsSubTab(sub);
     setActiveTab('settings');
   };
@@ -395,7 +397,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           />
         )}
 
-        {/* SECTION 4: ⚙️ Configurações & Chaves (3 Blocks) */}
+        {/* SECTION 4: ⚙️ Configurações & Chaves (4 Blocks) */}
         {activeTab === 'settings' && (
           <SettingsSection
             smmConfig={smmConfig}
@@ -406,6 +408,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onSaveSupabaseConfig={handleSaveSupabaseConfig}
             supabaseSqlSchema={SUPABASE_SQL_SCHEMA}
             initialSubTab={settingsSubTab}
+            onRequireReauth={onRequireReauth}
           />
         )}
       </main>

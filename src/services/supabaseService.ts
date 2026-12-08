@@ -42,6 +42,22 @@ ALTER TABLE pedidos ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Permitir leitura pública" ON pedidos FOR SELECT USING (true);
 CREATE POLICY "Permitir inserção pública" ON pedidos FOR INSERT WITH CHECK (true);
 CREATE POLICY "Permitir atualização pública" ON pedidos FOR UPDATE USING (true);
+
+-- Tabela opcional para persistência das credenciais do ADM (armazena apenas hash PBKDF2 com salt)
+CREATE TABLE IF NOT EXISTS admin_config (
+  id VARCHAR(32) PRIMARY KEY DEFAULT 'primary',
+  username VARCHAR(64) NOT NULL,
+  salt VARCHAR(64) NOT NULL,
+  password_hash VARCHAR(128) NOT NULL,
+  iterations INTEGER NOT NULL DEFAULT 100000,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+ALTER TABLE admin_config ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Leitura admin_config" ON admin_config FOR SELECT USING (true);
+CREATE POLICY "Inserção admin_config" ON admin_config FOR INSERT WITH CHECK (true);
+CREATE POLICY "Atualização admin_config" ON admin_config FOR UPDATE USING (true);
 `;
 
 export function getSavedSupabaseConfig(): SupabaseConfig {

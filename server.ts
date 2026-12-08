@@ -3,6 +3,7 @@ import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import QRCode from 'qrcode';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -58,6 +59,287 @@ function saveOrdersToFile() {
     console.error('Erro ao salvar pedidos em arquivo:', err);
   }
 }
+
+// ==========================================
+// 0. ADMIN AUTHENTICATION & CREDENTIALS (SCRYPT HASHED)
+// ==========================================
+const ADMIN_CREDENTIALS_FILE = path.resolve(__dirname, 'admin_credentials.json');
+const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+
+// Initial fallback digest used only before custom credentials are saved (admin / 7782)
+const INITIAL_ADMIN_USERNAME = 'admin';
+const INITIAL_ADMIN_SCRYPT_SALT = '9f4a2c7e1b8d3056a2c4e8f013579bdf';
+const INITIAL_ADMIN_SCRYPT_HASH =
+  '18b0a2ab14968a35e1dd83672fda71ddfa3268ae33c2547f99039d8ebf674ad56ed2b50c5dfbb64a22da1c840be5179472d10420f8747bf3b34548bf5f3764f6';
+
+interface StoredServerAdminCred {
+  username: string;
+  salt: string;
+  hash: string;
+  updatedAt: string;
+}
+
+const activeAdminSessions = new Map<string, { username: string; expiresAt: number }>();
+const loginAttemptTracker = new Map<string, { count: number; resetAt: number }>();
+
+function loadStoredAdminCredential(): StoredServerAdminCred | null {
+  try {
+    if (!fs.existsSync(ADMIN_CREDENTIALS_FILE)) return null;
+    const raw = fs.readFileSync(ADMIN_CREDENTIALS_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.username === 'string' &&
+      typeof parsed.salt === 'string' &&
+      typeof parsed.hash === 'string' &&
+      parsed.username.length >= 3 &&
+      parsed.salt.length >= 16 &&
+      parsed.hash.length === 128
+    ) {
+      return {
+        username: parsed.username.trim().toLowerCase(),
+        salt: parsed.salt,
+        hash: parsed.hash,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+      };
+    }
+  } catch {
+    // fallback if file unreadable
+  }
+  return null;
+}
+
+function saveStoredAdminCredential(record: StoredServerAdminCred): void {
+  fs.writeFileSync(ADMIN_CREDENTIALS_FILE, JSON.stringify(record, null, 2), {
+    encoding: 'utf-8',
+    mode: 0o600,
+  });
+}
+
+function timingSafeHexEqual(hexA: string, hexB: string): boolean {
+  const bufA = Buffer.from(hexA, 'hex');
+  const bufB = Buffer.from(hexB, 'hex');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function verifyScryptPassword(password: string, salt: string, expectedHashHex: string): boolean {
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return timingSafeHexEqual(derived, expectedHashHex);
+}
+
+function getAuthenticatedAdminSession(req: Request): { token: string; username: string } | null {
+  const authHeader = String(req.headers.authorization || '');
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+
+  const session = activeAdminSessions.get(token);
+  if (!session) return null;
+  if (Date.now() > session.expiresAt) {
+    activeAdminSessions.delete(token);
+    return null;
+  }
+  return { token, username: session.username };
+}
+
+app.post('/api/admin/login', (req: Request, res: Response) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  const now = Date.now();
+  const tracker = loginAttemptTracker.get(ip);
+
+  if (tracker && now < tracker.resetAt && tracker.count >= 10) {
+    return res.status(429).json({
+      success: false,
+      error: 'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.',
+    });
+  }
+
+  const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+  const rawPass = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+
+  if (!rawUser || !rawPass || rawUser.length > 80 || rawPass.length > 128) {
+    return res.status(400).json({
+      success: false,
+      error: 'Informe um usuário e senha válidos.',
+    });
+  }
+
+  const envPassword = (process.env.ADMIN_PASSWORD || '').trim();
+  const envUsername = (process.env.ADMIN_USER || INITIAL_ADMIN_USERNAME).trim().toLowerCase();
+
+  let isValid = false;
+  let activeUsername = INITIAL_ADMIN_USERNAME;
+  let isCustom = false;
+
+  if (envPassword.length > 0) {
+    activeUsername = envUsername;
+    isCustom = true;
+    isValid = timingSafeStringEqual(rawUser, envUsername) && timingSafeStringEqual(rawPass, envPassword);
+  } else {
+    const stored = loadStoredAdminCredential();
+    if (stored) {
+      activeUsername = stored.username;
+      isCustom = true;
+      isValid =
+        timingSafeStringEqual(rawUser, stored.username) &&
+        verifyScryptPassword(rawPass, stored.salt, stored.hash);
+    } else {
+      activeUsername = INITIAL_ADMIN_USERNAME;
+      isCustom = false;
+      isValid =
+        timingSafeStringEqual(rawUser, INITIAL_ADMIN_USERNAME) &&
+        verifyScryptPassword(rawPass, INITIAL_ADMIN_SCRYPT_SALT, INITIAL_ADMIN_SCRYPT_HASH);
+    }
+  }
+
+  if (!isValid) {
+    const nextCount = tracker && now < tracker.resetAt ? tracker.count + 1 : 1;
+    loginAttemptTracker.set(ip, { count: nextCount, resetAt: now + 5 * 60 * 1000 });
+    return res.status(401).json({
+      success: false,
+      error: 'Usuário ou senha/PIN incorretos. Verifique suas credenciais de administrador.',
+    });
+  }
+
+  loginAttemptTracker.delete(ip);
+  const token = crypto.randomBytes(32).toString('hex');
+  activeAdminSessions.set(token, {
+    username: activeUsername,
+    expiresAt: now + ADMIN_SESSION_TTL_MS,
+  });
+
+  return res.json({
+    success: true,
+    token,
+    username: activeUsername,
+    isCustom,
+  });
+});
+
+app.post('/api/admin/logout', (req: Request, res: Response) => {
+  const session = getAuthenticatedAdminSession(req);
+  if (session) {
+    activeAdminSessions.delete(session.token);
+  }
+  return res.json({ success: true });
+});
+
+app.get('/api/admin/credentials', (req: Request, res: Response) => {
+  const session = getAuthenticatedAdminSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'Sessão administrativa não autenticada.' });
+  }
+
+  const envPassword = (process.env.ADMIN_PASSWORD || '').trim();
+  if (envPassword.length > 0) {
+    return res.json({
+      success: true,
+      username: (process.env.ADMIN_USER || INITIAL_ADMIN_USERNAME).trim().toLowerCase(),
+      isCustom: true,
+      updatedAt: null,
+      envManaged: true,
+    });
+  }
+
+  const stored = loadStoredAdminCredential();
+  if (stored) {
+    return res.json({
+      success: true,
+      username: stored.username,
+      isCustom: true,
+      updatedAt: stored.updatedAt,
+      envManaged: false,
+    });
+  }
+
+  return res.json({
+    success: true,
+    username: INITIAL_ADMIN_USERNAME,
+    isCustom: false,
+    updatedAt: null,
+    envManaged: false,
+  });
+});
+
+app.post('/api/admin/credentials', (req: Request, res: Response) => {
+  const session = getAuthenticatedAdminSession(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      error: 'Sua sessão expirou ou a página foi recarregada. Entre novamente em /adm para alterar as credenciais.',
+    });
+  }
+
+  const envPassword = (process.env.ADMIN_PASSWORD || '').trim();
+  if (envPassword.length > 0) {
+    return res.status(409).json({
+      success: false,
+      error: 'As credenciais estão sendo gerenciadas por variáveis de ambiente (ADMIN_USER / ADMIN_PASSWORD) no servidor.',
+    });
+  }
+
+  const newUsername = typeof req.body?.newUsername === 'string' ? req.body.newUsername.trim().toLowerCase() : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+  const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword.trim() : '';
+
+  if (newUsername.length < 3 || newUsername.length > 50 || !/^[a-z0-9._-]+$/.test(newUsername)) {
+    return res.status(400).json({
+      success: false,
+      error: 'O usuário deve ter entre 3 e 50 caracteres (apenas letras, números, ".", "-" ou "_").',
+    });
+  }
+
+  if (newPassword.length < 4 || newPassword.length > 128) {
+    return res.status(400).json({
+      success: false,
+      error: 'A nova senha / PIN deve ter entre 4 e 128 caracteres.',
+    });
+  }
+
+  if (newPassword !== confirmPassword) {
+    return res.status(400).json({
+      success: false,
+      error: 'A confirmação da senha não confere com a nova senha digitada.',
+    });
+  }
+
+  try {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(newPassword, salt, 64).toString('hex');
+    const updatedAt = new Date().toISOString();
+
+    saveStoredAdminCredential({ username: newUsername, salt, hash, updatedAt });
+
+    // Keep current admin session valid while revoking any other active sessions
+    for (const key of activeAdminSessions.keys()) {
+      if (key !== session.token) {
+        activeAdminSessions.delete(key);
+      }
+    }
+    activeAdminSessions.set(session.token, {
+      username: newUsername,
+      expiresAt: Date.now() + ADMIN_SESSION_TTL_MS,
+    });
+
+    return res.json({
+      success: true,
+      username: newUsername,
+      updatedAt,
+    });
+  } catch {
+    return res.status(500).json({
+      success: false,
+      error: 'Erro interno ao salvar novas credenciais no servidor.',
+    });
+  }
+});
 
 // ==========================================
 // 1. SMM PANEL API (BALANCE & ORDERS)

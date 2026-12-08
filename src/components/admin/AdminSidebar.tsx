@@ -90,7 +90,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           </div>
           <div>
             <div className="text-base font-extrabold tracking-tight text-white flex items-center gap-1.5">
-              <span>Up Mídias</span>
+              <span>Social ADM</span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 font-bold border border-purple-500/30">
                 PRO
               </span>

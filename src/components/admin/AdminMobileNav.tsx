@@ -85,7 +85,7 @@ export const AdminMobileNav: React.FC<AdminMobileNavProps> = ({
                 <Zap className="w-4 h-4 text-purple-400" />
               </div>
             </div>
-            <span className="font-extrabold text-white text-sm tracking-tight">Up Mídias</span>
+            <span className="font-extrabold text-white text-sm tracking-tight">Social ADM</span>
           </div>
         </div>
 
@@ -202,7 +202,7 @@ export const AdminMobileNav: React.FC<AdminMobileNavProps> = ({
                   </div>
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-white text-sm">Up Mídias Painel</h3>
+                  <h3 className="font-extrabold text-white text-sm">Social ADM</h3>
                   <p className="text-[10px] text-emerald-400 font-medium">● Sistema Online</p>
                 </div>
               </div>

@@ -13,11 +13,12 @@ import { AdminPanel } from './components/AdminPanel';
 import { AdminLoginView } from './components/AdminLoginView';
 import { SuccessPage } from './components/SuccessPage';
 import { WhatsAppFloatingButton } from './components/WhatsAppFloatingButton';
+import { logoutAdminSession } from './services/adminAuthService';
 
 const STORAGE_KEY = 'social_networks_packages_v3';
 const INFINITEPAY_STORAGE_KEY = 'social_networks_infinitepay_v1';
-const ADMIN_AUTH_SESSION_KEY = 'social_admin_auth_7782';
-const ADMIN_AUTH_TOKEN = 'auth_7782_ok';
+const ADMIN_AUTH_SESSION_KEY = 'social_adm_session';
+const ADMIN_AUTH_TOKEN = 'authenticated';
 
 const DEFAULT_INFINITEPAY_CONFIG: InfinitePayConfig = {
   merchantName: 'Social Networks',
@@ -198,6 +199,7 @@ function MainApp() {
   };
 
   const handleAdminLogout = () => {
+    void logoutAdminSession();
     try {
       sessionStorage.removeItem(ADMIN_AUTH_SESSION_KEY);
     } catch {
@@ -209,6 +211,18 @@ function MainApp() {
       window.history.pushState({}, '', '/');
     }
     showToast('Sessão encerrada com sucesso.', 'info');
+  };
+
+  const handleRequireReauth = () => {
+    void logoutAdminSession();
+    try {
+      sessionStorage.removeItem(ADMIN_AUTH_SESSION_KEY);
+    } catch {
+      // storage fallback
+    }
+    setIsAdminAuthenticated(false);
+    setIsAdminRoute(true);
+    showToast('Faça login novamente para confirmar a alteração de credenciais.', 'info');
   };
 
   const handleGoToStore = () => {
@@ -231,6 +245,7 @@ function MainApp() {
           onResetDefaults={handleResetDefaults}
           onGoToStore={handleGoToStore}
           onLogout={handleAdminLogout}
+          onRequireReauth={handleRequireReauth}
           infinitePayConfig={infinitePayConfig}
           onUpdateInfinitePayConfig={setInfinitePayConfig}
         />

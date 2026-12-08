@@ -20,12 +20,24 @@ import {
   Sliders,
   DollarSign,
   TrendingUp,
-  Sparkles
+  Sparkles,
+  Lock,
+  KeyRound,
+  User,
+  LogIn,
+  Clock
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { testSmmConnection } from '../../services/smmService';
+import {
+  getAdminCredentialInfo,
+  saveAdminCredentials,
+  AdminCredentialInfo
+} from '../../services/adminAuthService';
 import { autoDetectPixType, buildBacenPixPayload, DetectedPixType } from '../../utils/pixValidator';
 import QRCode from 'qrcode';
+
+export type SettingsSubTab = 'smm' | 'pix' | 'supabase' | 'security';
 
 interface SettingsSectionProps {
   smmConfig: SmmConfig;
@@ -35,7 +47,8 @@ interface SettingsSectionProps {
   supabaseConfig: SupabaseConfig;
   onSaveSupabaseConfig: (config: SupabaseConfig) => void;
   supabaseSqlSchema: string;
-  initialSubTab?: 'smm' | 'pix' | 'supabase';
+  initialSubTab?: SettingsSubTab;
+  onRequireReauth?: () => void;
 }
 
 export const SettingsSection: React.FC<SettingsSectionProps> = ({
@@ -47,11 +60,12 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   onSaveSupabaseConfig,
   supabaseSqlSchema,
   initialSubTab = 'smm',
+  onRequireReauth,
 }) => {
   const { showToast } = useToast();
 
-  // Active Sub-Tab: 'smm' | 'pix' | 'supabase'
-  const [subTab, setSubTab] = useState<'smm' | 'pix' | 'supabase'>(initialSubTab);
+  // Active Sub-Tab: 'smm' | 'pix' | 'security' | 'supabase'
+  const [subTab, setSubTab] = useState<SettingsSubTab>(initialSubTab);
 
   useEffect(() => {
     if (initialSubTab) {
@@ -227,6 +241,98 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
     showToast('Credenciais do Supabase salvas!', 'success');
   };
 
+  // ==========================================
+  // 4. ADMIN SECURITY & CREDENTIALS STATE
+  // ==========================================
+  const [credInfo, setCredInfo] = useState<AdminCredentialInfo | null>(null);
+  const [isLoadingCredInfo, setIsLoadingCredInfo] = useState(false);
+  const [newAdminUsername, setNewAdminUsername] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
+  const [showNewAdminPassword, setShowNewAdminPassword] = useState(false);
+  const [showConfirmAdminPassword, setShowConfirmAdminPassword] = useState(false);
+  const [isSavingCreds, setIsSavingCreds] = useState(false);
+  const [credFeedback, setCredFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    requiresReauth?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (subTab !== 'security') return;
+    let active = true;
+    setIsLoadingCredInfo(true);
+    getAdminCredentialInfo()
+      .then((info) => {
+        if (!active) return;
+        setCredInfo(info);
+        setNewAdminUsername((prev) => (prev.trim() ? prev : info.username));
+      })
+      .catch(() => {
+        // fallback silently
+      })
+      .finally(() => {
+        if (active) setIsLoadingCredInfo(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [subTab]);
+
+  const passwordsMismatch =
+    confirmAdminPassword.length > 0 && newAdminPassword.trim() !== confirmAdminPassword.trim();
+
+  const handleSaveAdminCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCredFeedback(null);
+    setIsSavingCreds(true);
+
+    try {
+      const res = await saveAdminCredentials({
+        newUsername: newAdminUsername,
+        newPassword: newAdminPassword,
+        confirmPassword: confirmAdminPassword,
+      });
+
+      if (res.success && res.info) {
+        setCredInfo(res.info);
+        setNewAdminUsername(res.info.username);
+        setNewAdminPassword('');
+        setConfirmAdminPassword('');
+        setShowNewAdminPassword(false);
+        setShowConfirmAdminPassword(false);
+        const cloudNote = res.savedToSupabase
+          ? ' Sincronizado também com o Supabase.'
+          : '';
+        setCredFeedback({
+          type: 'success',
+          message: `Credenciais atualizadas com sucesso! O login em /adm já valida o usuário "${res.info.username}" e a nova senha.${cloudNote}`,
+        });
+        showToast('Novas credenciais de administrador salvas!', 'success');
+      } else {
+        setCredFeedback({
+          type: 'error',
+          message: res.error || 'Não foi possível salvar as novas credenciais.',
+          requiresReauth: res.requiresReauth,
+        });
+        showToast(res.error || 'Erro ao salvar credenciais.', 'error');
+      }
+    } catch (err: any) {
+      const message = err?.message || 'Erro inesperado ao salvar as credenciais.';
+      setCredFeedback({ type: 'error', message });
+      showToast(message, 'error');
+    } finally {
+      setIsSavingCreds(false);
+    }
+  };
+
+  const storageSourceLabel: Record<AdminCredentialInfo['storageSource'], string> = {
+    server: 'Servidor (Hash seguro)',
+    supabase: 'Supabase + Navegador',
+    local: 'Navegador (Hash local)',
+    default: 'Padrão inicial',
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Top Header */}
@@ -236,53 +342,79 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           <span>Configurações & Chaves de Integração</span>
         </h1>
         <p className="text-xs text-slate-400 mt-0.5">
-          Gerencie a integração com a Up Mídias (SMM), o Gateway Pix InfinitePay e o banco de dados.
+          Gerencie a integração com a Up Mídias (SMM), o Gateway Pix InfinitePay, a Segurança & Acesso ADM e o banco de dados.
         </p>
       </div>
 
       {/* =========================================================================
-          SUB-NAVEGAÇÃO EM 3 BLOCOS BEM DIVIDIDOS
+          SUB-NAVEGAÇÃO EM 4 BLOCOS BEM DIVIDIDOS
           ========================================================================= */}
-      <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 overflow-x-auto no-scrollbar">
+      <div
+        role="tablist"
+        aria-label="Seções de configuração"
+        className="flex items-center gap-2 p-1.5 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 overflow-x-auto no-scrollbar"
+      >
         {/* Bloco 1: Up Mídias */}
         <button
           type="button"
+          role="tab"
+          aria-selected={subTab === 'smm'}
           onClick={() => setSubTab('smm')}
-          className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+          className={`flex-1 min-w-fit shrink-0 whitespace-nowrap py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
             subTab === 'smm'
               ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
               : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
           }`}
         >
-          <Zap className="w-4 h-4 text-purple-300" />
+          <Zap className="w-4 h-4 text-purple-300 shrink-0" />
           <span>API Up Mídias (SMM)</span>
         </button>
 
         {/* Bloco 2: InfinitePay */}
         <button
           type="button"
+          role="tab"
+          aria-selected={subTab === 'pix'}
           onClick={() => setSubTab('pix')}
-          className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+          className={`flex-1 min-w-fit shrink-0 whitespace-nowrap py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
             subTab === 'pix'
               ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
               : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
           }`}
         >
-          <CreditCard className="w-4 h-4 text-emerald-300" />
+          <CreditCard className="w-4 h-4 text-emerald-300 shrink-0" />
           <span>Gateway InfinitePay (Pix)</span>
         </button>
 
-        {/* Bloco 3: Supabase */}
+        {/* Bloco 3: Segurança & Acesso ADM */}
         <button
           type="button"
+          role="tab"
+          aria-selected={subTab === 'security'}
+          onClick={() => setSubTab('security')}
+          className={`flex-1 min-w-fit shrink-0 whitespace-nowrap py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
+            subTab === 'security'
+              ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+          }`}
+        >
+          <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+          <span>Segurança & Acesso ADM</span>
+        </button>
+
+        {/* Bloco 4: Supabase */}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'supabase'}
           onClick={() => setSubTab('supabase')}
-          className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+          className={`flex-1 min-w-fit shrink-0 whitespace-nowrap py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
             subTab === 'supabase'
               ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
               : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
           }`}
         >
-          <Database className="w-4 h-4 text-cyan-300" />
+          <Database className="w-4 h-4 text-cyan-300 shrink-0" />
           <span>Banco Supabase (Opcional)</span>
         </button>
       </div>
@@ -792,6 +924,254 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               >
                 <Save className="w-4 h-4" />
                 <span>Salvar Credenciais Supabase</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* =========================================================================
+          BLOCO 4: SEGURANÇA & ACESSO ADM
+          ========================================================================= */}
+      {subTab === 'security' && (
+        <div className="p-5 sm:p-7 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 shadow-sm space-y-6 animate-in fade-in duration-150">
+          <div className="pb-3 border-b border-slate-800 flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-amber-400" />
+                <span>Segurança & Acesso ADM</span>
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Altere o usuário e a senha/PIN mestre utilizados na tela de login da rota <span className="font-mono text-slate-300">/adm</span>.
+              </p>
+            </div>
+          </div>
+
+          {/* Active Credential Status Card */}
+          <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Credencial Ativa
+                </span>
+                {isLoadingCredInfo ? (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                    Carregando...
+                  </span>
+                ) : credInfo?.isCustom ? (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Personalizada
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    Padrão inicial
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 text-sm text-white">
+                <User className="w-4 h-4 text-purple-400 shrink-0" />
+                <span className="text-slate-400 text-xs">Usuário atual:</span>
+                <span className="font-mono font-bold text-white">
+                  {credInfo?.username || 'admin'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-3 text-[11px] text-slate-400 flex-wrap pt-0.5">
+                {credInfo && (
+                  <span>
+                    Armazenamento:{' '}
+                    <strong className="text-slate-300">
+                      {storageSourceLabel[credInfo.storageSource]}
+                    </strong>
+                  </span>
+                )}
+                {credInfo?.updatedAt && (
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-slate-500" />
+                    Atualizado em {new Date(credInfo.updatedAt).toLocaleString('pt-BR')}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="text-[11px] text-slate-400 sm:text-right max-w-xs leading-relaxed">
+              As senhas são salvas exclusivamente em formato criptografado (hash com sal). Ao salvar novas credenciais, o acesso padrão inicial é substituído imediatamente.
+            </div>
+          </div>
+
+          {/* Env-managed warning notice */}
+          {credInfo?.envManaged && (
+            <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                As credenciais estão gerenciadas pelas variáveis de ambiente <span className="font-mono font-semibold">ADMIN_USER</span> e <span className="font-mono font-semibold">ADMIN_PASSWORD</span> no servidor. Atualize esses valores nas configurações de ambiente da hospedagem para alterá-las.
+              </div>
+            </div>
+          )}
+
+          {/* Feedback Alert */}
+          {credFeedback && (
+            <div
+              role="status"
+              className={`p-3.5 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                credFeedback.type === 'success'
+                  ? 'bg-emerald-950/50 border border-emerald-500/40 text-emerald-200'
+                  : 'bg-rose-950/50 border border-rose-500/40 text-rose-200'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {credFeedback.type === 'success' ? (
+                  <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                )}
+                <span className="leading-snug">{credFeedback.message}</span>
+              </div>
+
+              {credFeedback.requiresReauth && onRequireReauth && (
+                <button
+                  type="button"
+                  onClick={onRequireReauth}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Fazer login novamente</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Update Credentials Form */}
+          <form onSubmit={handleSaveAdminCredentials} className="space-y-4 max-w-xl">
+            {/* Field 1: Novo Usuário do Administrador */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="admin-new-username"
+                className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+              >
+                Novo Usuário do Administrador
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="admin-new-username"
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={50}
+                  autoComplete="username"
+                  disabled={isSavingCreds || Boolean(credInfo?.envManaged)}
+                  value={newAdminUsername}
+                  onChange={(e) => {
+                    setNewAdminUsername(e.target.value);
+                    if (credFeedback) setCredFeedback(null);
+                  }}
+                  placeholder="Ex: admin.social"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500 focus-visible:ring-2 focus-visible:ring-purple-500/40 disabled:opacity-50"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Use de 3 a 50 caracteres (letras, números, ponto, traço ou underline).
+              </p>
+            </div>
+
+            {/* Field 2: Nova Senha / PIN Mestre */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="admin-new-password"
+                className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+              >
+                Nova Senha / PIN Mestre
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="admin-new-password"
+                  type={showNewAdminPassword ? 'text' : 'password'}
+                  required
+                  minLength={4}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  disabled={isSavingCreds || Boolean(credInfo?.envManaged)}
+                  value={newAdminPassword}
+                  onChange={(e) => {
+                    setNewAdminPassword(e.target.value);
+                    if (credFeedback) setCredFeedback(null);
+                  }}
+                  placeholder="Digite a nova senha ou PIN mestre"
+                  className="w-full pl-10 pr-11 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500 focus-visible:ring-2 focus-visible:ring-purple-500/40 disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewAdminPassword((v) => !v)}
+                  aria-label={showNewAdminPassword ? 'Ocultar nova senha' : 'Mostrar nova senha'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+                >
+                  {showNewAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Mínimo de 4 caracteres. Recomendamos combinar letras e números para maior segurança.
+              </p>
+            </div>
+
+            {/* Field 3: Confirmar Nova Senha */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="admin-confirm-password"
+                className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+              >
+                Confirmar Nova Senha
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="admin-confirm-password"
+                  type={showConfirmAdminPassword ? 'text' : 'password'}
+                  required
+                  minLength={4}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  disabled={isSavingCreds || Boolean(credInfo?.envManaged)}
+                  value={confirmAdminPassword}
+                  onChange={(e) => {
+                    setConfirmAdminPassword(e.target.value);
+                    if (credFeedback) setCredFeedback(null);
+                  }}
+                  placeholder="Repita a nova senha ou PIN mestre"
+                  className={`w-full pl-10 pr-11 py-2.5 rounded-xl bg-slate-900 border text-white text-xs sm:text-sm font-mono focus:outline-none focus-visible:ring-2 disabled:opacity-50 ${
+                    passwordsMismatch
+                      ? 'border-rose-500/80 focus:border-rose-400 focus-visible:ring-rose-500/40'
+                      : 'border-slate-700/80 focus:border-purple-500 focus-visible:ring-purple-500/40'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmAdminPassword((v) => !v)}
+                  aria-label={showConfirmAdminPassword ? 'Ocultar confirmação de senha' : 'Mostrar confirmação de senha'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+                >
+                  {showConfirmAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {passwordsMismatch && (
+                <p className="text-[11px] text-rose-400 flex items-center gap-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>As senhas digitadas não conferem.</span>
+                </p>
+              )}
+            </div>
+
+            {/* Save Button */}
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={isSavingCreds || passwordsMismatch || Boolean(credInfo?.envManaged)}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-purple-950/40 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSavingCreds ? 'Salvando...' : 'Salvar Novas Credenciais'}</span>
               </button>
             </div>
           </form>
